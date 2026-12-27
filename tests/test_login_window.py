@@ -77,11 +77,38 @@ class LoginWindowTests(TestCase):
 
     def test_active_window_is_reused_without_opening_another_tab(self):
         self.write_marker()
-        self.assertEqual(auth.open_login_window(), 40123)
-        self.get.assert_called_once_with("http://127.0.0.1:40123/json/version",
-                                         timeout=0.4, allow_redirects=False)
+        tab = {"type": "page", "url": "https://jwxk.jnu.edu.cn/"}
+        with patch.object(auth, "list_cdp_tabs", return_value=("local", [tab])):
+            self.assertEqual(auth.open_login_window(), 40123)
         self.launch.assert_not_called()
         self.sleep.assert_not_called()
+
+    def test_reopen_missing_school_tab_once_in_live_browser(self):
+        self.write_marker()
+        other = {"type": "page", "url": "edge://newtab/"}
+        for tabs in ([], [other]):
+            with self.subTest(tabs=tabs), patch.object(auth, "list_cdp_tabs", return_value=("local", tabs)):
+                self.launch.reset_mock()
+                self.assertEqual(auth.open_login_window(), 40123)
+                self.launch.assert_called_once()
+                args = self.launch.call_args.args[0]
+                self.assertEqual(args[-1], auth.JWXK_HOME)
+                self.assertIn("--user-data-dir="+str(self.profile), args)
+
+    def test_do_not_add_tab_on_failed_listing_or_during_redirect(self):
+        self.write_marker()
+        school = {"type": "page", "url": "https://icas.jnu.edu.cn/cas/login"}
+        for sequence in ([(None, [])], [("local", []), ("local", [school])],
+                         [("local", [school, school])]):
+            with self.subTest(sequence=sequence), patch.object(auth, "list_cdp_tabs", side_effect=sequence):
+                auth.open_login_window()
+                self.launch.assert_not_called()
+
+    def test_error_is_not_evidence_of_empty_window(self):
+        self.get.return_value.status_code = 500
+        self.get.return_value.json.return_value = []
+        with patch.object(auth, "cdp_base_url", return_value="http://127.0.0.1:40123"):
+            self.assertEqual(auth.list_cdp_tabs(40123), (None, []))
 
     def test_waits_for_new_browser_marker(self):
         def pending(_):

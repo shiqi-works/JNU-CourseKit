@@ -82,7 +82,8 @@ async function test(){
     const errors=[],actions=[],sent=[]
     let launched=false,connected=false,scanned=false,synced=false,state=null
     let loginStatus={retry:'idle'},windowChecks=0,stops=0
-    let restore,restores=0,mode=''
+    let restore,restores=0,mode='',closedOnVerify=false
+    const manualRestores=[]
     const courses={
       '001':mockCourse('001','A1','模拟课程甲','测试教师甲','一'),
       '002':mockCourse('002','B2','模拟课程乙','测试教师乙','二'),
@@ -129,6 +130,7 @@ async function test(){
           return reply({ok:true,auth:session(),message:'测试窗口已模拟打开，请返回验证本人会话'})
         case 'POST /api/auth/restore':
           restores++
+          manualRestores.push(req.postDataJSON().manual)
           if(!mode)return deny('Unexpected startup restoration')
           if(mode==='direct'){
             restore='none'
@@ -144,6 +146,10 @@ async function test(){
           return reply(loginStatus)
         case 'POST /api/auth/refresh':
           if(!launched)return deny('Verification before launch')
+          if(closedOnVerify){
+            closedOnVerify=false
+            return reply({...session(),connected:false,cdp_open:false,restore:'unavailable'})
+          }
           connected=true
           actions.push('verify')
           return reply(session())
@@ -193,6 +199,7 @@ async function test(){
     }
     await page.goto(origin+'/')
     await button('welcomeLaunch').waitFor()
+    assert.ok(await button('welcomeLaunch').evaluate(el=>el.classList.contains('primary')))
     assert.match(await page.locator('main').innerText(),/只在学校窗口输入账号和密码/)
     await snap('Welcome')
     await noCourses()
@@ -311,7 +318,7 @@ async function test(){
     await snap('RestoreUnavailable')
     assert.equal(await button('welcomeRestore').innerText().then(t=>t.includes('重新检测')),true)
     assert.equal(await button('welcomeVerify').count(),0)
-    await button('welcomeLaunch').waitFor()
+    assert.equal(await button('welcomeLaunch').count(),0)
     await click('welcomeRestore')
     await button('welcomeStopRetry').waitFor()
     assert.equal(restores,3)
@@ -331,6 +338,31 @@ async function test(){
     await page.getByText('学校需要你登录',{exact:true}).waitFor()
     await button('welcomeVerify').waitFor()
     assert.equal(restores,4)
+    await noCourses()
+    // Refocusing after closing the school tab must not reopen it by itself.
+    loginStatus={retry:'closed',gateway:''}
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await page.getByText('学校选课页已关闭',{exact:true}).waitFor()
+    assert.equal(restores,4)
+    assert.equal(await button('welcomeVerify').count(),0)
+    await noCourses()
+    await snap('SchoolClosed')
+    await click('welcomeRestore')
+    await button('welcomeStopRetry').waitFor()
+    loginStatus={retry:'ready',restore:'login'}
+    await button('welcomeVerify').waitFor()
+    assert.equal(restores,5)
+    // A tab can also close before the local status check comes back.
+    closedOnVerify=true
+    await click('welcomeVerify')
+    await button('welcomeStopRetry').waitFor()
+    assert.equal(restores,6)
+    assert.deepEqual(manualRestores,[false,false,true,false,true,true])
+    await noCourses()
+    connected=true
+    restore='none'
+    loginStatus={connected:true,retry:'idle',restore:'none'}
+    await button('welcomeScan').waitFor()
     await noCourses()
     await page.goto('about:blank')
     await page.close()

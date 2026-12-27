@@ -113,7 +113,7 @@ class LoginRetry:
                 return "loading", None
             return "idle", None
         if len(school) != 1:
-            return "idle", None
+            return "ambiguous", None
         page = school[0]
         target = page.get("id") or ""
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", target):
@@ -154,7 +154,7 @@ class LoginRetry:
         if event in ("sent", "loading", "502"):
             self.state = "checking"
         else:
-            self.state = event if event in ("ready", "closed", "course") else "idle"
+            self.state = event if event in ("ready", "closed", "course", "ambiguous") else "idle"
 
     async def run(self):
         # Local observations only. A delayed navigation is the sole school request.

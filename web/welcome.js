@@ -11,6 +11,7 @@ export function welcome(a,f){
   const gateway=!a.connected&&['502','503','504'].includes(f.gateway)?f.gateway:''
   const progress=!a.connected&&retryProgress(f)
   const stopped=!a.connected&&f.retry==='stopped'
+  const closed=!a.connected&&f.retry==='closed'
   const checking=!a.connected&&['available','checking'].includes(a.restore)
   const unavailable=!a.connected&&a.restore==='unavailable'
   const errorPage=gateway||progress||stopped
@@ -18,8 +19,8 @@ export function welcome(a,f){
   const who=[a.student_name,a.campus_name].filter(Boolean).map(e).join(' · ')
   const titles=['先登录学校选课系统','登录后，回到这里验证','读取你的本学期课程','可以开始排课了']
   const body=[
-    '点下方按钮，在新打开的学校窗口里自己登录。进入选课页面后，保持窗口打开，切回这里。',
-    '在新窗口完成登录，进入选课页面后再点下方按钮。还在学校首页的话，先进入本科选课系统。',
+    '点下方按钮，在助手打开的学校窗口登录。进入本科选课页后，保留该窗口，按 Alt + Tab 回到这里。',
+    '进入本科选课页后，保留学校窗口，按 Alt + Tab 切回这里，再点下方按钮。',
     '请先核对上方的姓名和校区。接下来会读取可选课程、官方已选和已登记志愿。',
     '回到排课页，左侧搜索课程，选好老师后点「+首选」。同一门课的其他班可以点「备」。'
   ]
@@ -29,11 +30,6 @@ export function welcome(a,f){
   const date=Date.now()
   const showDates=date>=Date.parse('2026-12-21T00:00:00+08:00')&&date<Date.parse('2027-01-01T10:00:00+08:00')
   const beforeOpening=showDates&&date<Date.parse('2026-12-28T10:00:00+08:00')
-  const early=current===0&&!errorPage&&!checking&&!unavailable&&beforeOpening
-  if(early){
-    titles[0]='预选还没开放'
-    body[0]='现在可以先看排课图解。等本人校区开放后，再从这里打开学校登录窗口。'
-  }
   let retry=''
   if(errorPage){
     retry=btn('welcomeVerify','我已进入选课页，验证账号','','reopen')
@@ -42,7 +38,8 @@ export function welcome(a,f){
     retry=btn('welcomeStopRetry','停止重试','','reopen')
     tip='遇到 502 会自动重试。按 Alt + Tab 切换到学校窗口。'
   }else if(current===1){
-    retry=btn('welcomeLaunch','关闭学校窗口后重新打开','','reopen')
+    retry=btn('welcomeRestore','误关了学校页？重新检测并打开','','reopen')
+    tip='只能识别助手打开的学校窗口。'
   }else if(current===2){
     retry=btn('welcomeVerify','重新验证账号','','reopen')
   }
@@ -54,12 +51,18 @@ export function welcome(a,f){
     tip='登录框出现后会自动停止，请在学校窗口自行登录。'
   }else if(stopped){
     titles[0]='已停止自动重试'
-    body[0]='要再次尝试，请先关闭原来的学校窗口，再点下方按钮。若已进入选课页，可以直接验证账号。'
-    label='重新打开学校登录窗口'
+    body[0]='点下方按钮继续检测。若已进入选课页，可以直接验证账号。'
+    label='继续检测学校窗口'
   }else if(gateway){
     titles[0]='学校认证页返回 '+gateway
     body[0]='登录页面没有加载成功。请先关闭报错的学校窗口，保留工作台。'+(beforeOpening?'等本人校区开放后，再从选课入口重试。':'稍后从选课入口重新打开。若仍报错，可换用手机热点对照。')
     label='关闭错误窗口后，从选课入口重试'
+  }else if(closed){
+    titles[0]='学校选课页已关闭'
+    body[0]='点下方按钮，助手会重新打开选课入口并检查登录状态。如果学校仍认可上次登录，就不用再输入密码。'
+    act='welcomeRestore'
+    label='重新打开学校页并检测'
+    tip='下次切回助手时，用 Alt + Tab 或最小化学校窗口。'
   }else if(checking){
     titles[0]='正在检查登录状态'
     body[0]='工作台正在核对专用浏览器里的登录状态。验证成功后，会自动打开你的课表或进入读取课程这一步。'
@@ -68,14 +71,13 @@ export function welcome(a,f){
     tip='如果学校窗口已经打开，请先保留它。'
   }else if(unavailable){
     titles[0]='暂时无法确认登录状态'
-    body[0]='如果学校页面还在加载，请稍等片刻再检测。暂时不用重新输入账号和密码。'
+    body[0]='点「重新检测」会检查助手打开的学校页。如果页面已关闭，会自动重新打开。'
     act='welcomeRestore'
     label='重新检测'
-    tip='也可以在学校窗口查看当前页面。'
-    retry=btn('welcomeLaunch',a.cdp_open?'关闭学校窗口后重新打开':'打开学校登录窗口','','reopen')
+    tip='如果学校页还在加载，请等几秒再检测。'
   }else if(a.restore==='login'){
     titles[1]='学校需要你登录'
-    body[1]='请在学校窗口完成登录。进入选课页后，回到这里验证账号。'
+    body[1]='请在学校窗口完成登录。看到本科选课页后，不要关掉它，按 Alt + Tab 回到这里验证。'
   }
   const hint=f.error||(errorPage||checking?'':a.error)||''
   return `<div class="introWrap"><div class="introMain">
@@ -102,11 +104,10 @@ export function welcome(a,f){
         ${f.done?`<div class="totals">目录 ${f.count} 个班　已选 ${f.fixed} 个班　志愿 ${f.wishes} 条</div>`:''}
         ${hint?`<div class="helpError" role="alert">${e(hint)}</div>`:f.notice?`<div class="totals" role="status">${e(f.notice)}</div>`:''}
         ${progress?`<div id="loginRetry" class="totals" role="timer" aria-live="off">${e(progress)}</div>`:''}
-        ${early&&!f.busy?btn('tour','先看排课图解 <span>→</span>','','primary startAction'):''}
-        <button class="${early&&!f.busy?'reopen':'primary startAction'}" data-act="${act}" ${f.busy||f.disconnected||a.restore==='available'?'disabled':''}>${f.busy?'<i class="spin"></i>'+e(f.busy):progress||checking?label:label+' <span>→</span>'}</button>
+        <button class="primary startAction" data-act="${act}" ${f.busy||f.disconnected||a.restore==='available'?'disabled':''}>${f.busy?'<i class="spin"></i>'+e(f.busy):progress||checking?label:label+' <span>→</span>'}</button>
         <small>${tip}</small>${!f.busy?retry:''}
       </div>
-      <div class="tourEntry">${early?'<span>图解使用虚构数据，不会读取账号或提交选课。</span>':'<span>第一次用？</span>'+btn('tour','看排课图解 →')}</div>
+      <div class="tourEntry"><span>第一次用？</span>${btn('tour','看排课图解 →')}</div>
     </section>
   </div></div>`
 }

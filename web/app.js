@@ -800,7 +800,7 @@ document.addEventListener('click',async ev=>{
         return
       }
       case 'welcomeLaunch':case 'welcomeStopRetry':case 'welcomeRestore':case 'welcomeVerify':case 'welcomeScan':case 'welcomeEnter':
-        return await advanceIntro(act)
+        return await advanceIntro(act,true)
       case 'nav':return go(+id)
       case 'close':return dialog.close()
       case 'command':return go(1)
@@ -1103,7 +1103,7 @@ function applyLoginStatus(f,status){
   Object.assign(f,{retry,gateway,attempts:Number(status.attempts)||0,seconds:Number(status.seconds)||0})
   if(retry==='closed'){
     auth.cdp_open=false
-    f.notice='学校窗口已关闭。需要登录时，请重新打开。'
+    auth.error=f.error=f.notice=''
   }else if(restore==='unavailable'){
     f.notice=''
     f.error=status.error||''
@@ -1132,24 +1132,27 @@ function scheduleLoginCheck(delay=800){
   }
   loginTimer=setTimeout(inspect,delay)
 }
-async function advanceIntro(action){
+async function advanceIntro(action,manual=false){
   if(!intro||intro.busy||intro.disconnected)return
   const f=intro
   cancelLoginCheck()
   f.error=''
   f.notice=''
   const busy=text=>{f.busy=text;render()}
+  const resumeLogin=async()=>{
+    Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0,scanned:false,done:false})
+    auth={...auth,connected:false,restore:'checking',error:''}
+    busy('正在检查登录状态…')
+    const result=await postApi('auth/restore',{manual})
+    if(f!==intro||f.disconnected||leaving)return
+    if(result.connected)return location.reload()
+    auth=result
+    if(auth.restore==='checking')f.retry='checking'
+    if(shouldCheckWindow())scheduleLoginCheck(0)
+  }
   try{
     if(action==='welcomeRestore'){
-      Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0})
-      auth={...auth,connected:false,restore:'checking',error:''}
-      busy('正在检查登录状态…')
-      const result=await postApi('auth/restore')
-      if(f!==intro||f.disconnected||leaving)return
-      if(result.connected)return location.reload()
-      auth=result
-      if(auth.restore==='checking')f.retry='checking'
-      if(shouldCheckWindow())scheduleLoginCheck(0)
+      await resumeLogin()
     }else if(action==='welcomeStopRetry'){
       busy('正在停止重试…')
       const status=await postApi('auth/stop-retry')
@@ -1157,16 +1160,20 @@ async function advanceIntro(action){
     }else if(action==='welcomeLaunch'){
       Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0})
       busy('正在打开学校登录窗口…')
-      const res=await postApi('auth/launch-browser')
+      const res=await postApi('auth/launch-browser',{manual})
+      if(f!==intro||f.disconnected||leaving)return
       auth=res.auth||auth
       if(auth.connected)return location.reload()
-      if(!res.ok)f.error=res.message||'请先关闭之前的登录窗口再重试。'
+      if(!res.ok)f.error=res.message||'暂时无法打开学校窗口，请稍后重新检测。'
       else {f.notice=res.message||'';f.retry='checking';scheduleLoginCheck()}
     }else if(action==='welcomeVerify'){
       Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0})
       busy('正在核对本人账号…')
       f.scanned=false
       auth=await postApi('auth/refresh')
+      if(f!==intro||f.disconnected||leaving)return
+      // The tab may have closed between refocusing and clicking Verify.
+      if(manual&&!auth.connected&&!auth.cdp_open)return await resumeLogin()
       if(!auth.connected){
         f.error=auth.error||'请先在学校窗口完成登录，进入选课页再验证。'
         if(shouldCheckWindow())scheduleLoginCheck()
@@ -1206,7 +1213,7 @@ async function advanceIntro(action){
       else notify('已进入本人课表。左侧搜索课程，点「+首选」开始排课。')
     }
   }catch(error){
-    if(action==='welcomeRestore'){
+    if(action==='welcomeRestore'||auth.restore==='checking'){
       auth={...auth,connected:false,restore:'unavailable'}
       f.error='本次检测未完成，请稍后重试。'
       return

@@ -64,10 +64,12 @@ class LoginNetwork(TestCase):
         mgr.cdp_port=45555
         mgr.opened=True
         with patch.object(jnu_auth,"existing_login_port",return_value=45555), \
-                patch.object(jnu_auth,"open_login_window") as launch:
+                patch.object(jnu_auth,"list_cdp_tabs",return_value=("local",[tab()])), \
+                patch.object(jnu_auth,"_start_browser") as launch:
             self.assertTrue(mgr.launch())
             launch.assert_not_called()
-            self.assertIn("先关闭",mgr.launch_message)
+            self.assertEqual(mgr.cdp_port,45555)
+            self.assertEqual(mgr.launch_message,"")
 
     def test_user_reopen_after_close(self):
         mgr=wb.AuthManager()

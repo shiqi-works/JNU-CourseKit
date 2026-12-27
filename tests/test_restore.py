@@ -25,6 +25,8 @@ class Restore(AioHTTPTestCase):
         self.profile=self.enterContext(patch.object(jnu_auth,'has_login_profile',return_value=True))
         self.open=self.enterContext(patch.object(jnu_auth,'open_login_window',return_value=51234))
         self.port=self.enterContext(patch.object(jnu_auth,'existing_login_port',return_value=51234))
+        self.enterContext(patch.object(jnu_auth,'list_cdp_tabs',return_value=('local',[
+            {'type':'page','url':'https://jwxk.jnu.edu.cn/'}])))
         self.inspect=self.enterContext(patch.object(login_network.LoginRetry,'_inspect',return_value=('course',None)))
         self.fake=jnu_auth.AuthContext('fictional_cookie','fictional_session',student_code='FICTITIOUS')
         self.read=self.enterContext(patch.object(jnu_auth,'try_extract_from_cdp',return_value=self.fake))
@@ -45,9 +47,9 @@ class Restore(AioHTTPTestCase):
             self.assertNotIn('fictional_cookie',text)
             return json.loads(text)
 
-    async def post(self,action='restore'):
+    async def post(self,action='restore', **payload):
         headers={'Origin':str(self.client.make_url('/')).rstrip('/')}
-        async with self.client.post('/api/auth/'+action,headers=headers,json={}) as r:
+        async with self.client.post('/api/auth/'+action,headers=headers,json=payload) as r:
             self.assertEqual(200,r.status)
             return await r.json()
 
@@ -87,6 +89,46 @@ class Restore(AioHTTPTestCase):
         self.assertEqual((await self.read_json())['restore'],'available')
         self.scan.assert_not_called()
         self.submit.assert_not_called()
+
+    async def test_explicit_recheck_without_saved_profile_and_closed_form(self):
+        self.profile.return_value=False
+        self.inspect.return_value=('ready',None)
+        async with self.client.ws_connect('/ws'):
+            await self.post(manual=True)
+            self.assertEqual((await self.wait_result())['restore'],'login')
+            self.port.return_value=None
+            self.assertEqual((await self.read_json('auth/status?window=1'))['retry'],'closed')
+            self.open.assert_called_once()
+            self.port.return_value=51234
+            self.inspect.return_value=('course',None)
+            await self.post(manual=True)
+            self.assertTrue((await self.wait_result())['connected'])
+            self.assertEqual(self.open.call_count,2)
+            self.scan.assert_not_called()
+            self.submit.assert_not_called()
+
+    async def test_closed_tab_with_browser_running_is_not_a_login_form(self):
+        self.inspect.return_value=('ready',None)
+        async with self.client.ws_connect('/ws'):
+            await self.post()
+            self.assertEqual((await self.wait_result())['restore'],'login')
+            with patch.object(jnu_auth,'list_cdp_tabs',return_value=('local',[])):
+                self.assertEqual((await self.read_json('auth/status?window=1'))['retry'],'closed')
+                self.assertFalse((await self.post('refresh'))['cdp_open'])
+            self.read.assert_not_called()
+            self.open.assert_called_once()
+            self.get.assert_not_called()
+
+    async def test_multiple_pages_never_pick_an_account(self):
+        self.inspect.return_value=('ambiguous',None)
+        async with self.client.ws_connect('/ws'):
+            await self.post(manual=True)
+            result=await self.wait_result()
+            self.assertEqual(result['restore'],'unavailable')
+            self.assertIn('只保留一个',result['error'])
+            self.read.assert_not_called()
+            self.get.assert_not_called()
+            self.assertTrue((await self.read_json('catalog'))['locked'])
 
     async def test_mismatched_owner_does_not_reveal_previous_catalog(self):
         self.fake.student_code=self.student['code']='OTHER'

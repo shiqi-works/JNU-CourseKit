@@ -229,18 +229,15 @@ class AuthManager:
         self.launch_message=''
         self.restore='none'
 
-    def launch(self, *, resume=False):
+    def launch(self):
         self.last_error=''
-        if not resume and self.opened and self.cdp_port and jnu_auth.existing_login_port()==self.cdp_port:
-            self.launch_message='上次的登录窗口仍然开着。请先关闭工作台打开的学校窗口，再重试。'
-            return True
         self.auth=self.student_data=None
         self.last_verified_at=''
         self.cdp_port=jnu_auth.open_login_window()
         self.opened=bool(self.cdp_port)
         self.launch_message=''
         if not self.opened:
-            self.launch_message='未能连接专用浏览器。请关闭旧版的学校窗口后重新检测。'
+            self.launch_message='暂时无法连接学校窗口。请确认电脑上有 Edge 或 Chrome，稍后点「重新检测」。'
             self.restore='unavailable'
             self.last_error=self.launch_message
         return self.opened
@@ -267,6 +264,10 @@ class AuthManager:
         # No writes to the manager here. Cancellation must discard a late network response.
         if not port or jnu_auth.existing_login_port()!=port:
             return None,None,'closed'
+        if not target:
+            state=jnu_auth.school_window_state(port)
+            if state!='present':
+                return None,None,{'closed':'closed','missing':'closed','multiple':'ambiguous'}.get(state,'unconfirmed')
         def same_window():
             _,tabs=jnu_auth.list_cdp_tabs(port)
             return [p.get('id') for p in tabs if login_network.is_school_page(p)]==[target]
@@ -296,10 +297,10 @@ class AuthManager:
         self.restore='unavailable'
         if reason=='login':
             self.restore='login'
-            self.last_error='学校要求重新认证。请关闭原学校窗口，再打开登录窗口。'
+            self.last_error='学校要求重新认证。请回到学校窗口完成登录。'
         elif reason=='closed':
             self.opened=False
-            self.last_error='未连接到专用窗口，请重新检测。'
+            self.last_error='学校窗口已关闭。点「重新检测」可重新打开。'
         elif reason=='pending':
             self.last_error='未检测到选课页面。请在学校窗口进入本科选课系统后重新检测。'
         elif reason=='ambiguous':
@@ -466,6 +467,9 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 await asyncio.sleep(.7)
             if watcher.state=='ready':
                 mgr.restore='login'
+            elif watcher.state=='ambiguous':
+                mgr.accept_check(None,None,'ambiguous')
+                watcher.state='idle'
             elif watcher.state=='closed':
                 mgr.opened=False
                 mgr.restore='none'
@@ -494,6 +498,13 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 return web.json_response({'connected':True})
             if monitor and monitor.port==mgr.cdp_port:
                 data=monitor.snapshot()
+                # A completed monitor is a snapshot. Recheck locally on focus,
+                # without reopening a window or sending any school request.
+                if (not busy.locked() and data['retry'] in ('ready','idle')
+                        and mgr.restore in ('login','unavailable')):
+                    state=await asyncio.to_thread(jnu_auth.school_window_state,monitor.port)
+                    if state in ('closed','missing'):
+                        return web.json_response(dict(retry='closed',gateway=''))
                 if mgr.restore in ('login','unavailable'):
                     data.update(restore=mgr.restore,error=mgr.last_error)
                 return web.json_response(data)
@@ -514,26 +525,32 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
         return web.json_response(monitor.snapshot() if monitor else
                                  dict(gateway='',retry='stopped',attempts=0,seconds=0))
 
-    async def auth_restore(_):
-        # A workbench tab requests this only once after its WebSocket is open.
+    async def auth_restore(request):
         if not workbenches:
             raise web.HTTPConflict(text='请先打开工作台再检测登录状态')
         if login_task and not login_task.done():
             return web.json_response(mgr.status_dict())
         available()
         async with busy:
+            data=await request.json()
+            manual=isinstance(data,dict) and data.get('manual') is True
             if mgr.auth and mgr.student_data and time.monotonic()-mgr.checked<=90:
                 return web.json_response(mgr.status_dict())
-            if not jnu_auth.has_login_profile():
+            if not manual and not jnu_auth.has_login_profile():
                 mgr.restore='none'
                 return web.json_response(mgr.status_dict())
-            if await asyncio.to_thread(mgr.launch,resume=True):
+            if await asyncio.to_thread(mgr.launch):
                 await start_login_check()
             return web.json_response(mgr.status_dict())
 
-    async def auth_launch(_):
+    async def auth_launch(request):
         available()
         async with busy:
+            data=await request.json()
+            active=login_task and not login_task.done()
+            stopped=monitor and monitor.state=='stopped' and mgr.opened
+            if active or (stopped and not (isinstance(data,dict) and data.get('manual') is True)):
+                return web.json_response(dict(ok=True,auth=mgr.status_dict(),message=''))
             ok=await asyncio.to_thread(mgr.launch)
             if ok and not mgr.launch_message:
                 await start_login_check()

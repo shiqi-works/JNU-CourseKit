@@ -3,6 +3,7 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const {chromium}=require('playwright')
 const {promisify}=require('node:util')
+const {once}=require('node:events')
 const run=promisify(require('node:child_process').execFile)
 const assert=require('node:assert/strict')
 const root=path.resolve(__dirname,'..')
@@ -19,7 +20,7 @@ def guard(event,args):
     if event=='subprocess.Popen':
         raise AssertionError('must not open a new browser')
 sys.addaudithook(guard)
-import asyncio, pathlib, json
+import asyncio, pathlib, json, time
 from aiohttp.test_utils import TestClient,TestServer
 from unittest.mock import Mock
 from tests.test_fusion import fixture
@@ -31,6 +32,21 @@ auth.find_browser_executable=lambda:'msedge.exe'
 assert auth.has_login_profile()
 assert auth.existing_login_port()
 mode=sys.argv[2]
+if mode=='reopen':
+    port=auth.existing_login_port()
+    assert auth.school_window_state(port)=='missing'
+    def reopen(exe, requested_port, profile, url):
+        assert (exe,requested_port)==('msedge.exe',0)
+        assert pathlib.Path(profile)==base/'.browser_profile_edge'
+        assert url=='https://jwxk.jnu.edu.cn'
+        # The parent opens a synthetic login document in this same context.
+        print('REOPEN',flush=True)
+        for _ in range(60):
+            if auth.school_window_state(port)=='present':
+                return port
+            time.sleep(.1)
+        raise AssertionError('mock school page was not reopened')
+    auth._start_browser=Mock(side_effect=reopen)
 student,catalog=fixture()
 cat=base/'catalog.json'
 cat.write_text(json.dumps(catalog),encoding='utf8')
@@ -49,7 +65,7 @@ async def check():
         assert (await read('catalog'))['locked']
         async with client.ws_connect('/ws'):
             headers={'Origin':str(client.make_url('/')).rstrip('/')}
-            async with client.post('/api/auth/restore',json={},headers=headers) as r:
+            async with client.post('/api/auth/restore',json={'manual':mode=='reopen'},headers=headers) as r:
                 assert r.status==200
             for _ in range(80):
                 result=await read('auth/status')
@@ -66,6 +82,9 @@ async def check():
                 assert (await read('catalog'))['locked']
                 auth.try_extract_from_cdp.assert_not_called()
                 auth.requests.get.assert_not_called()
+            if mode=='reopen':
+                auth._start_browser.assert_called_once()
+                assert auth.existing_login_port()==port
 asyncio.run(check())
 `
 async function main(){
@@ -95,6 +114,20 @@ async function main(){
       assert.deepEqual(docs,mode==='login'?[course,login]:[course])
       console.log('PASS fresh service attached to same isolated Edge tab, simulated state',mode)
     }
+    const other=await ctx.newPage()
+    await other.setContent('<title>Unrelated</title><p>Keep this tab</p>')
+    await page.close()
+    const resumed=run('python',['-I','-B','-c',worker,temp,'reopen'],{cwd:root,timeout:17000,windowsHide:true})
+    const [signal]=await Promise.race([once(resumed.child.stdout,'data'),resumed.then(()=>{throw Error('No reopen request')})])
+    assert.equal(signal.toString().trim(),'REOPEN')
+    const replacement=await ctx.newPage()
+    await replacement.goto(login)
+    await resumed
+    assert.equal(ctx.pages().length,2)
+    assert.equal(other.url(),'about:blank')
+    assert.equal(await other.title(),'Unrelated')
+    assert.deepEqual(docs,[course,login,login])
+    console.log('PASS closed school tab, one simulated reopen, other Edge tab unchanged')
   }finally{await ctx.close()}
 }
 main().catch(e=>{console.error(e.stderr||e.message);process.exitCode=1})

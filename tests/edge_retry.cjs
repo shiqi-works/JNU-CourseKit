@@ -82,7 +82,8 @@ async function scenario(browser,port,mode){
     const {stdout}=await run('python',['-I','-B','-c',worker,String(port)],{
       cwd:root,windowsHide:true,timeout:20000,env:{...process.env,NO_PROXY:'127.0.0.1,::1,localhost'}
     })
-    assert.equal(stdout.trim(),success?'ready 2 -':mode==='503'?'idle 0 503':'idle 0 -')
+    const expected={retry:'ready 2 -','503':'idle 0 503',challenge:'idle 0 -','other-school':'ambiguous 0 -'}
+    assert.equal(stdout.trim(),expected[mode])
     await page.waitForTimeout(1000)
     assert.deepEqual(unexpected,[])
     assert.deepEqual(visits,success?[auth+'0',home,auth+'1',home,login]:

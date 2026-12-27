@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from login_network import is_school_page
 from runtime_paths import browser_environment, data_dir
 
 BASE_URL = "https://jwxk.jnu.edu.cn/xsxkapp/sys/xsxkapp"
@@ -155,10 +156,30 @@ def list_cdp_tabs(port: int = DEFAULT_CDP_PORT) -> Tuple[Optional[str], List[Dic
     if not base:
         return None, []
     try:
-        tabs = _LOCAL_SESSION.get(f"{base}/json/list", timeout=1.5, allow_redirects=False).json()
-        return base, (tabs if isinstance(tabs, list) else [])
+        response = _LOCAL_SESSION.get(f"{base}/json/list", timeout=1.5, allow_redirects=False)
+        if response.status_code != 200:
+            return None, []
+        tabs = response.json()
+        if not isinstance(tabs, list) or not all(isinstance(t, dict) and t.get("type") for t in tabs):
+            return None, []
+        return base, tabs
     except Exception:
-        return base, []
+        return None, []
+
+
+def school_window_state(port: int) -> str:
+    """Only inspect the dedicated instance. A live browser may have no school tab."""
+    if not port or existing_login_port() != port:
+        return "closed"
+    base, tabs = list_cdp_tabs(port)
+    if not base:
+        return "unknown"
+    school = [tab for tab in tabs if is_school_page(tab)]
+    if len(school) > 1:
+        return "multiple"
+    if school:
+        return "present"
+    return "missing"
 
 
 def _fix_ws_url(ws_url: str, base: str) -> str:
@@ -198,10 +219,18 @@ def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[
 
 
 def open_login_window() -> Optional[int]:
-    """Reuse the dedicated browser or let it allocate its own loopback port."""
+    """Reuse an existing school page or open the official entry exactly once."""
     active = existing_login_port()
     if active:
-        return active
+        state = school_window_state(active)
+        if state == "missing":
+            # A redirect or the first window may still be initializing.
+            time.sleep(.35)
+            state = school_window_state(active)
+        if state in ("present", "multiple"):
+            return active
+        if state != "missing":
+            return None
     exe = find_browser_executable()
     profile = login_profile()
     if (not exe or not profile or _linked(profile) or _linked(profile / "Default")
