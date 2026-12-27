@@ -22,10 +22,12 @@ import scanner
 from fusion import Ledger, execute, owner, reconcile
 from verification import read_results, ResultError, class_id, matches
 from plan_guard import validate_plan, lab_id
+from runtime_paths import browser_environment, data_dir
 
 ROOT = Path(__file__).resolve().parent
-CATALOG = ROOT / "courses_catalog.json"
-STATE = ROOT / "workbench_state.json"
+DATA = data_dir(__file__)
+CATALOG = DATA / "courses_catalog.json"
+STATE = DATA / "workbench_state.json"
 ASSETS = {
     "index.html", "styles.css", "app.js", "scheduler.js",
     "timetable.js", "exporter.js", "icons.js", "views.js", "welcome.js",
@@ -752,14 +754,16 @@ def launch(url: str):
     preferred = None
     for exe in sorted(browsers(), key=lambda x: x != preferred):
         try:
-            subprocess.Popen([
-                exe, "--app=" + url, "--window-size=1440,900", "--no-first-run",
-                "--no-default-browser-check", f"--user-data-dir={ROOT / '.ui_app_profile'}",
-            ])
+            with browser_environment():
+                subprocess.Popen([
+                    exe, "--app=" + url, "--window-size=1440,900", "--no-first-run",
+                    "--no-default-browser-check", f"--user-data-dir={DATA / '.ui_app_profile'}",
+                ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         except OSError:
             continue
-    webbrowser.open(url)
+    with browser_environment():
+        webbrowser.open(url)
 
 
 async def serve(args):
@@ -774,6 +778,8 @@ async def serve(args):
         lock.write((' '+str(sock.getsockname()[1])).encode('ascii'))
         lock.flush()
     print(url, flush=True)
+    if not args.no_window:
+        print("如果工作台没有自动打开，请在 Edge 或 Chrome 中访问上面的本机地址。", flush=True)
     try:
         if not args.no_window:
             launch(url)

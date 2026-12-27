@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from runtime_paths import browser_environment, data_dir
+
 BASE_URL = "https://jwxk.jnu.edu.cn/xsxkapp/sys/xsxkapp"
 JWXK_HOME = "https://jwxk.jnu.edu.cn"
 DEFAULT_CDP_PORT = 9222
@@ -84,7 +86,7 @@ _LOCAL_SESSION.trust_env = False
 
 def _profile_for(exe: str) -> Path:
     name = ".browser_profile_edge" if os.path.basename(exe).lower() == "msedge.exe" else ".browser_profile"
-    return Path(__file__).absolute().with_name(name)
+    return data_dir(__file__) / name
 
 
 def login_profile() -> Optional[Path]:
@@ -182,7 +184,8 @@ def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[
         "--no-default-browser-check",
         url,
     ]
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with browser_environment():
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(20):
         time.sleep(0.3)
         if port == 0:

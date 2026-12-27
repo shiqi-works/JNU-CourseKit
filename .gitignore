@@ -42,6 +42,9 @@ Thumbs.db
 *.har
 *.bak
 *.zip
+/dist/
+/build/
+*.spec
 /.browser_profile*/
 /*.json
 /*.csv

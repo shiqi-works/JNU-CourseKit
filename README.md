@@ -2,11 +2,23 @@
 
 面向暨南大学本科生的非官方 Windows 工具，支持排课、时间冲突检查、备选班安排和选课结果核对。请按学校公布的开放时间使用本人账号，核对后再决定是否提交。
 
-在 GitHub 项目首页点击 **Code → Download ZIP** 即可下载。已拿到压缩包的同学可以直接解压。
+## [下载 Windows 免安装版 · JNU-CourseKit.exe](https://github.com/shiqi-works/JNU-CourseKit/releases/latest/download/JNU-CourseKit.exe)
+
+适用于 **Windows x64**。只需下载这一个 EXE，电脑上有 Edge 或 Chrome 即可。无需安装 Python、Node.js 或配置环境变量。
+
+1. 双击 **JNU-CourseKit.exe**，等待工作台自动打开。使用期间可最小化启动窗口，退出时在启动窗口按 Ctrl+C。
+2. 首次使用时课表为空。点 **打开学校登录窗口**，只在学校页面填写账号和密码。登录后回到工作台，点 **我已登录，验证账号**。
+3. 核对姓名和校区，点 **读取课程和已选记录**。如果只想先看看操作，点 **看排课图解**，无需登录。
+
+若浏览器没有自动打开，复制启动窗口里显示的本机地址到 Edge 或 Chrome。程序未做数字签名，Windows 可能提示未知发布者。请核对[发布页](https://github.com/shiqi-works/JNU-CourseKit/releases/latest)中的文件名和 SHA-256，不要关闭系统防护。
+
+EXE 版把方案、课程缓存和专用浏览器资料保存在当前用户的 `%LOCALAPPDATA%\JNU-CourseKit`。更新前先退出旧版，再打开新版 EXE。源码版和 EXE 版的数据相互独立，切换版本时请先核对官网选课结果，避免重复提交。分享时只发送下载链接或 EXE。
 
 [学校选课系统](https://jwxk.jnu.edu.cn/) · [教务通知](https://jwc.jnu.edu.cn/6765/list.htm)
 
-## 从 GitHub 首次安装
+## 从源码运行（仅开发或自行修改时需要）
+
+已下载 EXE 的同学可跳过本节。要查看或修改源码，可在项目首页点击 **Code → Download ZIP**。
 
 1. 解压 ZIP，打开包含 `Start.cmd` 的文件夹。
 2. 准备好 Python 和 Microsoft Edge。项目在 Windows、Python 3.14.5 下测试过。运行 `python --version` 可检查 Python 是否可用。
@@ -22,7 +34,7 @@ if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
 ## 打开工作台
 
-双击 **Start.cmd**，保持黑色窗口打开。关闭工作台服务时在黑色窗口按 Ctrl+C。
+双击 **JNU-CourseKit.exe**，使用源码版时双击 **Start.cmd**。使用期间保持启动窗口打开，退出时在启动窗口按 Ctrl+C。
 
 **未登录时课表为空。** 想先学怎么操作，点首页的「看排课图解」。8 张图用虚构课程演示如何选老师、加备选、解决撞课、做彩排。点击橙框或「下一步」翻页。关闭图解后，原来的方案保持不变。
 
@@ -30,7 +42,7 @@ if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
 ## 再次启动
 
-双击 **Start.cmd** 后，工作台会[自动检查登录状态](Checks/Restoring.png)。如果之前的专用 Edge 仍在运行，工作台会尝试连接原来的窗口。如果它已关闭，工作台会用原来的专用浏览器资料打开学校入口。首次升级请先关闭旧版独立学校窗口和旧工作台，在原黑色窗口按 Ctrl+C 再启动。以后无需特意关闭学校窗口。
+再次启动时，工作台会[自动检查登录状态](Checks/Restoring.png)。如果之前的专用 Edge 仍在运行，工作台会尝试连接原来的窗口。如果它已关闭，工作台会用原来的专用浏览器资料打开学校入口。首次升级请先关闭旧版独立学校窗口和旧工作台，在原启动窗口按 Ctrl+C 再启动。以后无需特意关闭学校窗口。
 
 - 学校核验通过后，已有匹配账号及校区的课程目录就直接进入排课。没有匹配目录时，核对姓名和校区后点 **读取课程和已选记录**。工作台不会自动选课、退课或同步新课。
 - 若看到[暂时无法确认登录状态](Checks/RestoreUnavailable.png)，请检查网络和专用窗口，等页面加载完再点 **重新检测**。出现多个学校标签页时只保留需要使用的选课页。网络超时、身份无法确认或服务异常时，旧课表保持隐藏。
@@ -53,7 +65,7 @@ if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
 ## 学校认证页打不开
 
-「打开学校登录窗口」优先使用独立的 Microsoft Edge 窗口。未找到 Edge 时会尝试 Cent Browser 或 Chrome。工作台本身可能仍在 Chrome 中显示，不影响学校登录。更新后请先关闭旧工作台及其学校窗口，在黑色窗口按 Ctrl+C 停止服务，再双击 Start.cmd。
+「打开学校登录窗口」优先使用独立的 Microsoft Edge 窗口。未找到 Edge 时会尝试 Cent Browser 或 Chrome。工作台本身可能仍在 Chrome 中显示，不影响学校登录。更新后请先关闭旧工作台及其学校窗口，在启动窗口按 Ctrl+C 停止服务，再打开新版。
 
 若在登录框出现前遇到 **502 Bad Gateway**，保留学校窗口和工作台即可。[工作台会显示重试次数和倒计时](Checks/Gateway.png)。确认仍然是同一个 502 错误页后，程序会在原标签页从[学校选课入口](https://jwxk.jnu.edu.cn/)重新进入。第一次等 5 秒，接着等 10、20、40 秒，此后每次等 60 秒。只要仍是可识别的 502，就继续尝试。无需手动刷新，也不要复制报错页面里的临时链接。
 
@@ -73,7 +85,7 @@ if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
 ## 本地环境和数据
 
-Start.cmd 优先使用 D 盘 Scoop 安装的 Python 3.14.5，找不到时调用 PATH 中的 python。更换电脑或解释器版本后，请按首次安装步骤重新安装依赖。日常使用无需安装 Node。
+只有源码版的 Start.cmd 才会查找本机 Python，优先使用 D 盘 Scoop 安装的 Python 3.14.5，找不到时调用 PATH 中的 python。源码版更换电脑或解释器版本后，请按源码运行步骤重新安装依赖。
 
 `.browser_profile_edge`、`.browser_profile`、`.ui_app_profile`、`courses_catalog.json`、`selectable_courses.txt`、`workbench_state*.json`、`enrollment.sqlite3*` 可能含本人登录状态、课表或结果记录。请妥善保管，不要打包分享整个使用过的目录。保留待核验数据库，勿在运行中移动目录。
 
@@ -100,3 +112,13 @@ node tests\ui_confirm.cjs
 ```
 
 如需复跑与 CourseGY 的离线测时，可另行下载上方所列版本，在本仓库根目录运行 `python -I -B tests\compare_local.py ..\CourseGY`，末尾参数改为本机的 CourseGY 源码目录。
+
+## 自行构建 Windows EXE
+
+开发者可在 Windows x64 上使用 64 位 Python 3.14 和干净的源码目录构建。构建产物位于 `dist\JNU-CourseKit.exe`。运行 `JNU-CourseKit.exe --licenses` 可查看随包附带的第三方声明。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.22.3
+.\.venv\Scripts\python.exe -I -B tools\build_windows.py
+```

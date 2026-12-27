@@ -13,8 +13,9 @@ import requests
 
 from jnu_auth import BASE_URL, AuthContext, get_selectable_batches
 from plan_guard import lab_id
+from runtime_paths import data_dir
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = data_dir(__file__)
 CATALOG_FILE = str(BASE_DIR / "courses_catalog.json")
 TEXT_OUT_FILE = str(BASE_DIR / "selectable_courses.txt")
 _WRITE_LOCK = threading.Lock()
