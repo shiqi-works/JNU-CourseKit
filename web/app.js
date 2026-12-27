@@ -1056,7 +1056,10 @@ function restoreCatalog(catalog,stored){
   s.scope_id=data.scope_id
   if(!(Number.isFinite(s.creditLimit)&&s.creditLimit>0))s.creditLimit=null
   s.interval=Math.max(30,Number(s.interval)||30)
-  if(s.periods)setPeriods(s.periods)
+  if(s.periods) {
+    try { setPeriods(s.periods) }
+    catch { delete s.periods; setPeriods(defaults) }
+  }
   indexCourses()
   return isolateStaleState()
 }

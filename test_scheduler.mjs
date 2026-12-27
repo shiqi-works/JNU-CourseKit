@@ -103,3 +103,23 @@ test('custom bell times propagate to calendar and reject overlap',()=>{
   assert.throws(()=>setPeriods(custom))
   setPeriods(defaults)
 })
+test('Zhuhai campus official 13 periods and period 13 conflict detection',()=>{
+  assert.equal(defaults.length,13)
+  assert.equal(defaults[0],'08:00-08:45')
+  assert.equal(defaults[4],'12:40-13:25')
+  assert.equal(defaults[9],'17:15-18:00')
+  assert.equal(defaults[12],'20:50-21:35')
+  assert.throws(()=>setPeriods(defaults.slice(0,12)))
+  const period13=prepare({class_id:'p13',course_number:'戊',course_name:'戊',
+    teacher:'教师',credit:'2',time_place:'1-16周 星期一 第13节 珠海,'})
+  const period12=prepare({class_id:'p12',course_number:'己',course_name:'己',
+    teacher:'教师',credit:'2',time_place:'1-16周 星期一 第12节 珠海,'})
+  assert.deepEqual(period13.slots.map(s=>[s.start,s.end]),[[13,13]])
+  assert.equal(period13.unknown,false)
+  assert.equal(conflict(period13,period12),'')
+  assert.equal(conflict(period13,{...period12,slots:[{...period12.slots[0],start:12,end:13}],
+    mask:period13.mask}),'撞课')
+  const ics=calendar([period13],'2027-03-01')
+  assert.ok(ics.includes('DTSTART:20270301T125000Z'))
+  assert.ok(ics.includes('DTEND:20270301T133500Z'))
+})

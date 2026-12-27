@@ -45,7 +45,7 @@ export function png(courses,title) {
   const {events,n}=layout(courses), canvas=document.createElement('canvas')
   const w=210,h=76
   canvas.width=(144+n*w)*2
-  canvas.height=2*(150+12*h)
+  canvas.height=2*(150+13*h)
   const g=canvas.getContext('2d')
   g.scale(2,2)
   g.fillStyle='#f5f3ee'

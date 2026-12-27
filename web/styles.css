@@ -180,7 +180,7 @@ footer .split section{bottom:calc(100% + 6px);top:auto}
 #hint.isInfo{background:var(--primary);color:var(--paper)}
 
 /* Timetable & Smooth Non-Flickering Preview Overlay */
-.schedule{height:100%;display:grid;grid-template-columns:76px repeat(var(--days),minmax(0,1fr));grid-template-rows:40px repeat(12,minmax(0,1fr));
+.schedule{height:100%;display:grid;grid-template-columns:76px repeat(var(--days),minmax(0,1fr));grid-template-rows:40px repeat(13,minmax(0,1fr));
   border:1px solid var(--line);border-right:none;border-bottom:none;border-radius:12px;overflow:hidden;isolation:isolate;position:relative}
 .schedule>b,.period,.cell{border-radius:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:center;padding:0;min-height:0}
 .schedule>b{background:color-mix(in srgb,var(--bg) 65%,transparent)}
@@ -223,7 +223,7 @@ footer .split section{bottom:calc(100% + 6px);top:auto}
 /* Dedicated Preview Overlay Layer (never re-renders base lessons) */
 .previewLayer{
   position:absolute;inset:0;z-index:4;pointer-events:none;
-  display:grid;grid-template-columns:76px repeat(var(--days),minmax(0,1fr));grid-template-rows:40px repeat(12,minmax(0,1fr))
+  display:grid;grid-template-columns:76px repeat(var(--days),minmax(0,1fr));grid-template-rows:40px repeat(13,minmax(0,1fr))
 }
 .lesson.ghost{
   z-index:5;pointer-events:none;width:calc(100% - 6px);margin:2px 3px;

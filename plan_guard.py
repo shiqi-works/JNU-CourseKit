@@ -50,7 +50,7 @@ def _meetings(text, cid):
     if (not matches or len(matches) != len(re.findall(_DAY, text))
             or re.search(r"待定|未安排|未确定", text)):
         raise ValueError(f"教学班 {cid} 的上课时间无法完整识别")
-    # 每周 7 天、每天 12 节。未知周次不能视为没有冲突。
+    # 每周 7 天、每天 13 节。未知周次不能视为没有冲突。
     mask = 0
     for item in matches:
         ranges, parity, day, first, last = item.groups()
@@ -62,12 +62,12 @@ def _meetings(text, cid):
             if not 1 <= begin <= end <= 53:
                 raise ValueError(f"教学班 {cid} 的上课周次无效")
             weeks.update(w for w in range(begin, end + 1) if not parity or w % 2 == (parity == "单"))
-        if not weeks or not 1 <= first <= last <= 12:
+        if not weeks or not 1 <= first <= last <= 13:
             raise ValueError(f"教学班 {cid} 的上课时间无效")
         day_index = "一二三四五六日".index(day.replace("天", "日"))
-        slots = ((1 << (last - first + 1)) - 1) << (day_index * 12 + first - 1)
+        slots = ((1 << (last - first + 1)) - 1) << (day_index * 13 + first - 1)
         for week in weeks:
-            mask |= slots << ((week - 1) * 84)
+            mask |= slots << ((week - 1) * 91)
     return mask
 
 

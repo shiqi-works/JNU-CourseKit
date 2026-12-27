@@ -77,6 +77,14 @@ class GuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "撞课|上课冲突"):
             self.validate()
 
+    def test_period_13_is_valid_and_conflicts(self):
+        self.c["01"]["time_place"] = "1-16周 星期一 第13节"
+        self.c["03"]["time_place"] = "1-16周 星期一 第12-13节"
+        with self.assertRaisesRegex(ValueError, "撞课|上课冲突"):
+            self.validate()
+        self.c["03"]["time_place"] = "1-16周 星期一 第12节"
+        self.validate()
+
     def test_exam_overlap_is_half_open(self):
         self.c["02"]["exam_time"] = "2027-05-04 10:00-11:00(星期二)"
         self.c["04"]["exam_time"] = "2027-05-04 11:00-12:00"

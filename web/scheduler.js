@@ -1,17 +1,18 @@
 export const days = '一二三四五六日'
+// 暨南大学校本部 / 珠海校区官方作息，共 13 节
 export const defaults = ['08:00-08:45','08:55-09:40','10:00-10:45','10:55-11:40',
-  '11:50-12:35','14:00-14:45','14:55-15:40','16:00-16:45','16:55-17:40',
+  '12:40-13:25','13:35-14:20','14:30-15:15','15:25-16:10','16:20-17:05','17:15-18:00',
   '19:00-19:45','19:55-20:40','20:50-21:35']
 export const periods = [...defaults]
 export function setPeriods(values) {
-  if (values.length!==12 || values.some((v,i)=>{
+  if (values.length!==13 || values.some((v,i)=>{
     if (!/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(v)) return true
     const [a,b]=v.split('-')
     return b<=a || (i>0 && values[i-1].split('-')[1]>a)
   })) throw Error('节次起止时间应递增，且不能重叠')
-  periods.splice(0,12,...values)
+  periods.splice(0,13,...values)
 }
-export const band = p => p <= 5 ? 0 : p <= 9 ? 1 : 2
+export const band = p => p <= 5 ? 0 : p <= 10 ? 1 : 2
 export const sum = list => list.reduce((n,c) => n + c.credits, 0)
 export const unique = a => [...new Set(a)]
 export const seq = n => Array.from({length:n},(_,i)=>i)
@@ -29,7 +30,7 @@ export function parseTime(text='') {
       for (let w=a;w<=b;w++) if (!parity || w%2===Number(parity==='单')) weeks.push(w)
     }
     const start=+first, end=+(last||first)
-    if (weeks.length && start>0 && end>=start && end<=12)
+    if (weeks.length && start>0 && end>=start && end<=13)
       slots.push({weeks:unique(weeks), range:range+'周'+(parity||''), day:day==='天'?6:days.indexOf(day), start,end,room:room.trim()})
   }
   return slots
@@ -38,12 +39,12 @@ export function parseTime(text='') {
 export function prepare(raw) {
   const slots=parseTime(raw.time_place || '')
   let mask=0n, locks=0, weekly=Array(7).fill(0)
-  // 84 bits per teaching week. The smaller daily masks are for preferences only.
+  // 91 bits per teaching week (7 days × 13 periods). The smaller daily masks are for preferences only.
   for (const s of slots) {
     const bits=((1<<(s.end-s.start+1))-1)<<(s.start-1)
     weekly[s.day]|=bits
     for (let p=s.start;p<=s.end;p++) locks|=1<<(s.day*3+band(p))
-    for (const w of s.weeks) mask |= BigInt(bits)<<BigInt((w-1)*84+s.day*12)
+    for (const w of s.weeks) mask |= BigInt(bits)<<BigInt((w-1)*91+s.day*13)
   }
   const examText=raw.exam_time || raw.examTime || ''
   const exams=[...examText.matchAll(/(\d{4}-\d\d-\d\d)\s+(\d+):(\d\d)\s*[-~至–—～]\s*(\d+):(\d\d)/g)]
@@ -119,8 +120,8 @@ export function stats(list) {
   const week=seq(7).map(i=>list.reduce((v,c)=>v|c.weekly[i],0))
   const work=week.slice(0,5)
   const free=work.map((x,i)=>x?'':'周'+days[i]).filter(Boolean)
-  return {early:week.filter(x=>x&1).length, late:week.filter(x=>x&3584).length, free,
-    half:work.reduce((n,x)=>n+!(x&31)+!(x&480),0),
+  return {early:week.filter(x=>x&1).length, late:week.filter(x=>x&7168).length, free,
+    half:work.reduce((n,x)=>n+!(x&31)+!(x&992),0),
     long:week.filter(x=>x&(x>>1)&(x>>2)&(x>>3)).length}
 }
 export const starred=(c,stars)=>stars.includes(c.key)||stars.includes(c.teacher)
