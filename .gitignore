@@ -1,0 +1,61 @@
+# 个人认证凭据、日志与本地课表数据（含隐私，严禁提交）
+curl_input.txt
+courses_catalog.json
+selectable_courses.txt
+workbench_state.json
+workbench_state_*.json
+*.sqlite3*
+.workbench.lock
+_deps/
+snatch.log
+*.log
+*.tmp
+
+# 独立浏览器配置目录（含 Cookie / Session）
+.browser_profile/
+.browser_profile_edge/
+.ui_app_profile/
+
+# 本地工具与 IDE 配置（含本地路径或 Token）
+.mcp.json
+.idea/
+.reasonix/
+.vscode/
+
+# 含个人姓名的临时概念图与根目录验收截图
+gui_mockup*.png
+review-*.png
+
+# Python / Node 缓存
+__pycache__/
+*.py[cod]
+node_modules/
+.DS_Store
+Thumbs.db
+
+# 本地环境、下载凭据和个人导出
+.env
+.env.*
+.venv/
+*.pem
+*.key
+*.har
+*.bak
+*.zip
+/.browser_profile*/
+/*.json
+/*.csv
+/*.xlsx
+/*.ics
+/*.png
+
+# 只收录随使用说明发布的离线截图和虚构测时数据
+/Checks/*
+!/Checks/Welcome.png
+!/Checks/LoginOpened.png
+!/Checks/Verified.png
+!/Checks/Scanned.png
+!/Checks/Restoring.png
+!/Checks/RestoreUnavailable.png
+!/Checks/Gateway.png
+!/Checks/Timing.json
