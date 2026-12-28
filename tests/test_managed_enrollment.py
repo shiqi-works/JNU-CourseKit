@@ -108,7 +108,7 @@ class ManagedEnrollment(AioHTTPTestCase):
         if op == "volunteerResult.do":
             return dict(code="1", dataList=[], totalCount=0)
         if op == "publicCourseResult.do":
-            public = [r for r in self.rows if r["electiveBatchCode"] == "V"]
+            public = [r for r in getattr(self,"wish_rows",self.rows) if r["electiveBatchCode"] == "V"]
             return dict(code="1", dataList=public, totalCount=len(public))
         if op == "courseResult.do":
             return dict(code="1", dataList=self.rows, totalCount=len(self.rows))
@@ -193,6 +193,34 @@ class ManagedEnrollment(AioHTTPTestCase):
         for invalid in (dict(confirm_live=False), dict(catalog_id="old")):
             self.assertEqual((await self.submit(**invalid))[-1]["type"], "error")
         self.assertEqual(self.ops, ["student"])
+
+    async def test_first_sync_recognizes_registered_class_without_plan_edits(self):
+        self.cat['batches'][1]['begin_time']='2026-12-28 10:00:00'
+        self.cat['courses']['004']['teacher']='测试教师'
+        (self.root/'catalog.json').write_text(json.dumps(self.cat),encoding='utf8')
+        self.wish_rows=[dict(result('004','V'),courseNumber='03',chooseVolunteer='1',teachingClassType='XGXK')]
+        async def get(key):
+            return await (await self.client.get('/api/'+key)).json()
+        self.assertIsNone(await get('state'))
+        self.assertIsNone((await get('auth/status'))['stage2'])
+        headers={'Origin':str(self.client.make_url('/')).rstrip('/')}
+        report=await (await self.client.post('/api/cloud/selected',json={},headers=headers)).json()
+        self.assertEqual(report['wish_ids'],['004'])
+        data=dict(version=1,scope_id=wb.scope_of(self.cat),active=0,plans=[dict(name='新方案',groups=[])],
+                  fixed=report['class_ids'],registered=report['wish_ids'],registeredRanks={'004':'1'})
+        rsp=await self.client.put('/api/state',json=data,headers=headers)
+        self.assertEqual(rsp.status,200)
+        card=(await get('auth/status'))['stage2']
+        self.assertIsNotNone(card)
+        self.assertEqual((card['class_id'],card['can_enable'],card['enabled']),('004',True,False))
+        self.assertEqual((await get('stage2'))['stage2'],card)
+        self.assertEqual(await get('state'),data)
+        self.assertFalse((self.root/'stage2.json').exists())
+        self.wish_rows=[]
+        denied=await self.client.post('/api/stage2',json=dict(enabled=True,class_id='004',revision=card['revision']),headers=headers)
+        self.assertEqual(denied.status,400)
+        self.assertFalse((self.root/'stage2.json').exists())
+        self.assertFalse(self.forms)
 
     async def test_stage2_activation_is_scoped_and_read_only(self):
         self.cat['batches'][1]['begin_time']='2026-12-28 10:00:00'

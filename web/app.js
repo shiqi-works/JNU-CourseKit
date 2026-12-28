@@ -57,6 +57,7 @@ const postApi=(url,body={})=>api(url,{method:'POST',headers:{'Content-Type':'app
 // Only the service follows school rounds. The UI reads local status and can
 // explicitly arm or stop one versioned target, never submit on a timer.
 let stageConfirmation=null,stageSaving=false,stageReading=false,stageReload=false
+let stageReadId=0
 function updateStage(result) {
   if(!result?.ok||!Object.hasOwn(result,'stage2'))throw Error('自动补选状态暂时无法核对')
   if(JSON.stringify(auth.stage2)===JSON.stringify(result.stage2))return
@@ -65,10 +66,10 @@ function updateStage(result) {
   if(!card)return
   const target=stageTarget()
   card.hidden=!target
-  card.innerHTML=stage2Panel(target,page===1)
+  card.innerHTML=stage2Panel(target,page!==2)
 }
 
-async function refreshStage(){
+async function refreshStage(afterSync=false){
   if(leaving||stageSaving||!online())return
   if(stageReload){
     await writes
@@ -77,16 +78,24 @@ async function refreshStage(){
     stageReload=false
     return location.reload()
   }
-  if(stageReading||intro||![1,2].includes(page)||!stageTarget())return
-  const session=auth,previous=auth.stage2
+  if(intro||!auth.connected||!auth.managed_edge||!data||data.demo)return
+  if(!afterSync&&(stageReading||![1,2].includes(page)||(!stageTarget()&&!s.registered.length)))return
+  const session=auth,previous=auth.stage2,readId=++stageReadId
   stageReading=true
   try {
     const res=await api('stage2',{signal:AbortSignal.timeout(6000)})
-    if(!leaving&&!stageSaving&&auth===session&&auth.stage2===previous&&!intro)updateStage(res)
+    if(readId===stageReadId&&!leaving&&!stageSaving&&auth===session&&auth.stage2===previous&&!intro)updateStage(res)
   } catch {
-    if(auth===session&&auth.stage2===previous&&!intro&&!stageSaving)
+    if(readId===stageReadId&&previous&&auth===session&&auth.stage2===previous&&!intro&&!stageSaving)
       updateStage({ok:true,stage2:{...previous,stale:true,can_enable:false,detail:'暂时无法更新状态，请检查工作台连接。'}})
-  } finally {stageReading=false}
+  } finally {if(readId===stageReadId)stageReading=false}
+}
+
+async function syncStageAfterSave(){
+  if(!auth.managed_edge||intro||!data||data.demo)return
+  const session=auth,model=s
+  await writes
+  if(!dirty&&!leaving&&!intro&&session===auth&&model===s)await refreshStage(true)
 }
 
 function confirmStage(id){
@@ -235,6 +244,7 @@ async function refreshPending(recheck=false,releaseId=null) {
     if(!data.demo && (res.items.length||res.verified?.length||res.wishes?.length||res.unresolved_ids?.length)) {
       rememberResults(res.verified,res.wishes,false,res.unresolved_ids)
       save()
+      if(recheck||releaseId)await syncStageAfterSave()
     }
     if(releaseId&&!res.error)for(const step of Object.values(run.steps)){
       if(step.cid===releaseId&&step.phase==='待核验')step.phase='已手动解除'
@@ -328,6 +338,7 @@ function connect() {
         pending.items.push({cid,name:by[cid]?.name,reason:'请复查教务结果'})
       rememberResults(m.class_ids,m.wish_ids,false,m.unresolved_ids)
       save()
+      void syncStageAfterSave()
       run.log.unshift(`${time()}  已选 ${m.class_ids?.length||0} 班 · 已登记志愿 ${m.wish_ids?.length||0} 班 · 待核验 ${waiting.length} 班`)
     } else {
       run.active=run.armed=false
@@ -1042,8 +1053,13 @@ document.addEventListener('click',async ev=>{
         if(data.demo)return notify('请先更新教务课程目录')
         dialog.close()
         notify('正在同步已选课程与预选志愿…')
-        applyOfficialResults(await postApi('cloud/selected'))
+        const session=auth,model=s
+        const official=await postApi('cloud/selected')
+        if(session!==auth||model!==s||leaving||intro)return
+        applyOfficialResults(official)
         save()
+        await syncStageAfterSave()
+        if(session!==auth||model!==s||leaving||intro)return
         render()
         if(s.unresolved.length){go(1);return notify('有班号需人工核对，已暂停提交')}
         return notify(`正式已选 ${s.fixed.length} 班，已登记志愿 ${s.registered.length} 班`+(s.missingFixed.length?'，部分已选班不在当前目录中':''))
@@ -1471,6 +1487,8 @@ async function advanceIntro(action,manual=false){
         auth=latest
         return lockPlanner()
       }
+      // This is the first status read after the verified wish was saved.
+      auth=latest
       intro=null
       render(true)
       if(f.isolated)showRecovery()

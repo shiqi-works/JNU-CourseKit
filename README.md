@@ -4,15 +4,15 @@
 
 ## 下载 Windows 免安装版
 
-**[下载 v1.5.6 预发布版](https://github.com/shiqi-works/JNU-CourseKit/releases/download/v1.5.6/JNU-CourseKit.exe)** · [查看版本说明](https://github.com/shiqi-works/JNU-CourseKit/releases/tag/v1.5.6) · [下载最新稳定版](https://github.com/shiqi-works/JNU-CourseKit/releases/latest/download/JNU-CourseKit.exe)
+**[下载 v1.5.7 预发布版](https://github.com/shiqi-works/JNU-CourseKit/releases/download/v1.5.7/JNU-CourseKit.exe)** · [查看版本说明](https://github.com/shiqi-works/JNU-CourseKit/releases/tag/v1.5.7) · [下载最新稳定版](https://github.com/shiqi-works/JNU-CourseKit/releases/latest/download/JNU-CourseKit.exe)
 
-以下说明适用于 v1.5.6。需要 Windows x64 和 Microsoft Edge，无需安装扩展、Python 或 Node.js。升级前先退出旧版，再运行下载的 `JNU-CourseKit.exe`。第二阶段自动补选已用模拟教务数据测试，实际结果以学校系统为准。
+以下说明适用于 v1.5.7。需要 Windows x64 和 Microsoft Edge，无需安装扩展、Python 或 Node.js。升级前先退出旧版，再运行下载的 `JNU-CourseKit.exe`。第二阶段自动补选已用模拟教务数据测试，实际结果以学校系统为准。
 
 ### 本学期第二阶段自动补选
 
 适用于珠海校区 2026–2027 学年第二学期。按[教务处选课通知](https://jwc.jnu.edu.cn/2026/1221/c6765a869420/page.htm)，北京时间 2027 年 1 月 4 日 10:00 至 1 月 8 日 10:00 退补改。仍以本人在学校系统看到的开放时间、资格与选课结果为准。
 
-在「余量」页核对唯一已登记的通选志愿和教学班，点「启用自动补选」并确认。**启用后，符合条件时会自动提交该班的选课申请，提交前不再弹窗。** 重启自动恢复，可在同一页面停用。请保持电脑唤醒、网络连接和工作台打开。独立 Edge 登录失效时请本人完成登录。若系统未能唯一识别第二阶段轮次，请手动选择。在原轮次数据已过期且没有提前保存目标时，助手不会猜测目标。
+首次登录后，助手会自动同步官网已登记的通选志愿。识别到唯一符合条件的志愿时，排课首页会显示「查看补选」，无需手动添加首选或刷新。识别不会改动本地方案，也不会自动启用任务。多条志愿符合条件时，助手不会替你选择。点「查看补选」进入「余量」页，核对课程和教学班后，点「启用自动补选」并确认。**启用后，符合条件时会自动提交该班的选课申请，提交前不再弹窗。** 重启自动恢复，可在同一页面停用。请保持电脑唤醒、网络连接和工作台打开。独立 Edge 登录失效时请本人完成登录。若系统未能唯一识别第二阶段轮次，请手动选择。在原轮次数据已过期且没有提前保存目标时，助手不会猜测目标。
 
 助手综合 CourseGY 的余量检测与 JNU-course-grab 的待核验、同课互斥和恢复逻辑。第二阶段开放后先查正式课表和落选记录，已选同课就停止。确认落选后立即查原班余量，满员时以每 1 秒一次为目标，只查询该班余量，约每 30 秒复核一次选课结果。上一次查询未结束时不会叠加请求，响应慢或服务异常时检查间隔会变长。重启或重新登录后先核对官网结果。
 

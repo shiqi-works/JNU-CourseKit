@@ -427,6 +427,56 @@ function stageFixture(r,target=stageTarget){
   Object.assign(r['auth/status'],{managed_edge:true,campus:'1',stage2:target})
   r.stage2={ok:true,stage2:target}
 }
+test('fresh managed login discovers the official wish without adding it or reloading',async()=>{
+  const target={...stageTarget,class_id:'3',course_number:'B'}
+  const a=await app({empty:true,fixtures(r){
+    managed(r)
+    r.catalog.complete=false
+    r.catalog.needs_scan=true
+    r['cloud/selected']={ok:true,class_ids:[],wish_ids:['3'],unresolved_ids:[],pending_items:[],
+        items:[{batch_type:'01',class_id:'3',wish:'1'}]}
+    r.stage2={ok:true,stage2:null}
+  },onRequest(path,r,opts){
+    if(path==='cloud/scan'){
+      r['auth/status'].auto_scan=false
+      Object.assign(r.catalog,{complete:true,needs_scan:false})
+    }
+    if(path==='state'&&opts.method==='PUT'&&JSON.parse(opts.body).registered.includes('3'))
+      stageFixture(r,target)
+  }})
+  assert.deepEqual(a.state().registered,['3'])
+  assert.deepEqual(a.state().plans[0].groups,[])
+  assert.ok(a.nodes.main.innerHTML.includes('第二阶段自动补选'))
+  assert.match(a.nodes.main.innerHTML,/data-act="nav" data-id="2"/)
+  await a.click('nav','2')
+  assert.ok(a.nodes.main.innerHTML.includes('data-act="stage2Start" data-id="3"'))
+  assert.match(a.nodes.main.innerHTML,/未启用/)
+  await a.click('stage2Start','3')
+  assert.match(a.nodes.dialog.innerHTML,/明确落选/)
+  await a.click('close')
+  assert.equal(a.requests.some(x=>x.path==='stage2'&&x.opts.method==='POST'),false)
+  assert.deepEqual(a.messages,[])
+  assert.ok(!a.events.reloaded)
+})
+
+test('official resync adds and removes the automatic follow-up card while the planner stays unchanged',async()=>{
+  const a=await app({empty:true,fixtures:r=>stageFixture(r,null)})
+  await a.click('nav','1')
+  a.replies['cloud/selected']={ok:true,class_ids:[],wish_ids:['3'],unresolved_ids:[],
+    items:[{batch_type:'01',class_id:'3',wish:'1'}]}
+  stageFixture(a.replies,{...stageTarget,class_id:'3',course_number:'B'})
+  await a.click('syncSelected')
+  assert.ok(a.nodes.main.innerHTML.includes('第二阶段自动补选'))
+  await a.click('nav','2')
+  assert.ok(a.nodes.main.innerHTML.includes('data-act="stage2Start"'))
+  stageFixture(a.replies,null)
+  a.replies['cloud/selected']={ok:true,class_ids:[],wish_ids:[],unresolved_ids:[],items:[]}
+  await a.click('syncSelected')
+  assert.ok(!a.nodes.main.innerHTML.includes('data-act="stage2Start"'))
+  assert.deepEqual(a.state().plans[0].groups,[])
+  assert.equal(a.requests.some(x=>x.path==='stage2'&&x.opts.method==='POST'),false)
+  assert.deepEqual(a.messages,[])
+})
 test('second-stage monitoring is separate from the ordinary radar and requires a matching explicit confirmation',async()=>{
   const a=await app({fixtures:stageFixture})
   await a.click('nav','1')

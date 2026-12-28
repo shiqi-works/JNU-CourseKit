@@ -52,8 +52,13 @@ def _candidate(auth, cat, plan):
     if (auth.campus!="1" or cat["student"].get("code") != auth.student_code or cat["student"].get("campus") != auth.campus
             or plan.get("unresolved") or plan.get("missingFixed")):
         return None
-    groups = plan["plans"][plan["active"]]["groups"]
-    ids = {g[0] for g in groups if len(g) == 1} & set(plan.get("registered", []))
+    # The official result sync and the editable priority queue are independent.
+    # A local first choice cannot prove registration or break a tie.
+    registered = plan.get("registered")
+    if not isinstance(registered,list) or not all(isinstance(cid,str) for cid in registered):
+        return None
+    ids = set(registered)
+    fixed = [cat["courses"].get(cid) for cid in plan.get("fixed",[])]
     candidates = []
     for cid in ids:
         c = cat["courses"].get(cid)
@@ -64,6 +69,8 @@ def _candidate(auth, cat, plan):
         batches = [b for b in cat["batches"] if b["code"] == c["batch_code"] and b["type_code"] == "01"]
         if len(batches) != 1 or batches[0].get("begin_time") not in ORIGINS:
             continue
+        if any(row is None or _active_course(row,c) for row in fixed):
+            return None
         candidates.append({k:c.get(k,"") for k in (*FIELDS,"batch_code","term")})
     return candidates[0] if len(candidates) == 1 else None
 
@@ -200,6 +207,10 @@ class FollowUp:
 
     def status(self, auth, cat=None, plan=None):
         target = self.target(auth)
+        if (target and not self.enabled and self.phase=="stopped" and self.now()<OPEN
+                and target!=_candidate(auth,cat,plan)):
+            # Stopping a job must not pin a withdrawn or replaced first-stage wish.
+            target = None
         if target:
             if self.now()>=END and not self.enabled and self.phase!="pending" and not (
                     self.phase=="expired" and self.now()<END+86400):
@@ -233,7 +244,8 @@ class FollowUp:
             return
         if not info["can_enable"] or self.ledger.rows(fusion.owner(auth.student_code)):
             raise ValueError("有待核验记录或此任务不能启用")
-        target = self.target(auth) or _candidate(auth,cat,plan)
+        resume = info["phase"]=="stopped"
+        target = self.target(auth) if resume else _candidate(auth,cat,plan)
         if self.now() < OPEN:
             if target != _candidate(auth,cat,plan):
                 raise ValueError("原志愿与当前方案不一致")
@@ -245,10 +257,10 @@ class FollowUp:
                 raise ValueError("未核实该班的公选志愿，未启用")
         if not valid():
             raise ValueError("登录或工作台已切换，未启用")
-        limit = self.job.get("limit") if self.target(auth) else plan.get("creditLimit")
+        limit = self.job.get("limit") if resume else plan.get("creditLimit")
         self._commit(dict(enabled=True,phase="waiting",detail="已待命，第二阶段开放后核对正式课表与落选记录。",
                           target=target,owner=fusion.owner(auth.student_code),limit=limit,revision=nonce,
-                          opens_at=OPENS, ends_at=ENDS, empty_first=bool(self.target(auth) and self.job.get("empty_first"))))
+                          opens_at=OPENS, ends_at=ENDS, empty_first=bool(resume and self.job.get("empty_first"))))
 
     def expire(self):
         if self.enabled and self.now() >= END:

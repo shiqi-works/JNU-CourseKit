@@ -230,7 +230,8 @@ export function planner(ctx) {
         <div class="legend">${['方案内','通选','其他','实验','体育'].map((x,i)=>`<span><i class="tone${i}"></i>${x}</span>`).join('')}</div></div>
       <div id="hint" aria-live="polite"></div><div id="grid" class="grow"></div>
     </section>
-    <aside class="queue stack"><div class="row"><h2>选课优先队列 (${plan.groups.length} 项)</h2><div class="grow"></div>${tool('review','list-checks','查看冲突明细')}</div>
+    <aside class="queue stack">${stage2Card(ctx.stage2,true)}
+      <div class="row"><h2>选课优先队列 (${plan.groups.length} 项)</h2><div class="grow"></div>${tool('review','list-checks','查看冲突明细')}</div>
       ${s.recovery?btn('recovery','目录变化 · 查看恢复方法','','bad'):'<small>按组提交 · 拖拽调整优先级</small>'}
       <div class="scroll grow">${queue(ctx)}</div></aside>
     <footer><div class="row">${btn('review',`${icon('calendar-check')} 早八 ${summary.early} 天 · 空闲 ${summary.half} 半天`,'','tone0')}
@@ -293,7 +294,7 @@ export function stage2Panel(target,brief=false) {
   const tone=['blocked','pending'].includes(phase)?4:phase==='selected'?0:enabled?2:5
   if(brief)return `<div class="flow">
     <strong>第二阶段自动补选</strong>${chip(e(label),tone)}
-    ${btn('nav','查看任务',2,'tiny outline')}</div>
+    ${btn('nav',target.can_enable?'查看补选':'查看任务',2,'tiny outline')}</div>
     <small>${e(course_name)} · ${e(class_id)}</small>`
   const action=enabled?btn('stage2Stop','停用自动补选',class_id,'outline'):
     target.can_enable?btn('stage2Start','启用自动补选',class_id,'primary'):''
@@ -309,7 +310,7 @@ export function stage2Panel(target,brief=false) {
 }
 
 function stage2Card(target,brief=false) {
-  return target?`<section id="stage2Card" class="${brief?'':'panel'}">${stage2Panel(target,brief)}</section>`:''
+  return `<section id="stage2Card" class="${brief?'':'panel'}" ${target?'':'hidden'}>${stage2Panel(target,brief)}</section>`
 }
 
 function resultPanel({s,by,data,pending,stage2}) {

@@ -634,7 +634,7 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
     def stage_card():
         if not follow or not mgr.auth:
             return None
-        if follow.target(mgr.auth):
+        if follow.target(mgr.auth) and follow.phase!='stopped':
             return follow.status(mgr.auth)
         try:
             return follow.status(mgr.auth,*stage_context())

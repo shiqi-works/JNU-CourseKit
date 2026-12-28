@@ -75,6 +75,40 @@ class FollowUp(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.new().enabled)
         self.sender.assert_not_called()
 
+    async def test_only_official_wish_is_independent_of_local_order(self):
+        plan={**self.plan,'registeredRanks':{'004':'1'}}
+        for groups in ([],[['001']],[['004','005']],[['005','004']]):
+            plan['plans']=[dict(groups=groups)]
+            candidate=stage2._candidate(self.auth,self.cat,plan)
+            self.assertIsNotNone(candidate)
+            self.assertEqual(candidate['class_id'],'004')
+            self.assertEqual(plan['plans'][0]['groups'],groups)
+        self.assertIsNone(stage2._candidate(self.auth,self.cat,dict(plan,registered=[])))
+        self.assertIsNone(stage2._candidate(self.auth,self.cat,dict(plan,unresolved=['004'])))
+        self.assertIsNone(stage2._candidate(self.auth,self.cat,dict(plan,fixed=['004'])))
+
+    async def test_first_choice_never_decides_between_two_registered_wishes(self):
+        self.cat['courses']['007']=dict(self.first,class_id='007',course_number='07')
+        self.plan['registered']=['004','007']
+        self.assertIsNone(stage2._candidate(self.auth,self.cat,self.plan))
+        self.plan['registered']=['004']
+        self.plan['fixed']=['007']
+        self.cat['courses']['007']['course_number']=self.first['course_number']
+        self.assertIsNone(stage2._candidate(self.auth,self.cat,self.plan))
+
+    async def test_stopped_task_does_not_hide_a_new_official_wish(self):
+        await self.toggle(False)
+        self.plan['plans']=[dict(groups=[])]
+        self.plan['registered']=[]
+        self.assertIsNone(self.task.status(self.auth,self.cat,self.plan))
+        self.cat['courses']['007']=dict(self.first,class_id='007',course_number='07')
+        self.plan['registered']=['007']
+        card=self.task.status(self.auth,self.cat,self.plan)
+        self.assertEqual(card['class_id'],'007')
+        self.assertFalse(card['enabled'])
+        self.assertTrue(card['can_enable'])
+        self.sender.assert_not_called()
+
     async def test_old_wish_does_not_imply_loss_unknown_never_writes(self):
         self.later()
         self.inspector.return_value=dict(state='unknown',detail='官网尚未公布',rows=[])
