@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "JNU-CourseKit · 暨大选课助手",
+  "version": "1.3.0",
+  "description": "使用日常 Edge 登录暨南大学选课系统。仅连接本机工作台，按需开启学校直连。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7j/uGo4pNi0hvXmn2wI6IFRiYxgJ0NKUw+18PF9q4zegmSdmfKExwCe+tcda3Ag3p/x28/gwTCyRzqxFrHjazQriMBxvnuGSBH2FLCpr7LGmECfiCJlHaataF+5TradTsc3k6bQJjQDmXJD5HFuABU9MTXuPQJFBVx2cMBSUTHTidfiB81hkAB4UR586ZjsP0ga5kdWoakHkZBsrim06TC2qWc2cVoFO89OBV0ZiuvFeLBcia8U2sox5R1l9Jy6MWjdypfpegNke287UsaH26bSmTu/hYWz6fKJ5JnnpM3G/ii/5Mhzr1/azYk3TuxdntgXeJFsOrJqL1YcgzmsNAwIDAQAB",
+  "permissions": [
+    "proxy",
+    "storage",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "https://jwxk.jnu.edu.cn/*",
+    "https://auth4.jnu.edu.cn/*",
+    "https://icas.jnu.edu.cn/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1/*"
+    ]
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "暨大选课助手",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://jwxk.jnu.edu.cn/*"
+      ],
+      "js": [
+        "school.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

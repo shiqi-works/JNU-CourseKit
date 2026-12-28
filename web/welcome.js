@@ -2,20 +2,38 @@ import {escape as e} from './scheduler.js'
 import {icon,btn} from './views.js'
 
 const steps=['本人登录','验证账号','读取课程']
+const edgePages={
+  idle:['用当前 Edge 登录','在你平时用的 Edge 里打开选课官网。如果学校登录仍有效，就能直接进入。已打开选课页也可以单独检测。'],
+  waiting:['正在检测学校登录状态','请在 Edge 里等待学校页面加载。看到登录框时，请在学校页面完成登录。'],
+  login:['请在学校页面登录','在 Edge 里完成统一身份认证，等页面跳转到本科选课系统。'],
+  course:['已打开本科选课页','还未确认是否登录成功。等页面加载完毕后，再回来查看结果。'],
+  unknown:['暂时无法识别登录状态','请切回 Edge，确认打开的是学校选课页，再回来重新检测。'],
+  network:['学校页面未能加载','请检查网络连接，稍后再打开学校登录页。'],
+  expired:['本次检测已结束','请重新打开选课页，检查学校登录状态。'],
+  signed_in:['已识别学校登录','仅根据选课页面识别到登录状态。助手尚未核验账号，暂时无法读取课程。']
+}
 export function retryProgress(f){
   if(f.retry!=='waiting'&&!(f.retry==='checking'&&f.attempts>0))return ''
   const next=f.retry==='waiting'&&f.seconds>0?f.seconds+' 秒后自动重试':'正在重新打开选课入口…'
   return '已重试 '+f.attempts+' 次 · '+next
 }
 export function welcome(a,f){
+  const managed=a.managed_edge===true
+  const switching=managed&&a.edge_switching
+  const background=managed&&a.background_edge
+  const daily=!managed&&a.everyday_edge
+  const done=f.done&&(!managed||a.connected)
   const gateway=!a.connected&&['502','503','504'].includes(f.gateway)?f.gateway:''
   const progress=!a.connected&&retryProgress(f)
   const stopped=!a.connected&&f.retry==='stopped'
-  const closed=!a.connected&&f.retry==='closed'
-  const checking=!a.connected&&['available','checking'].includes(a.restore)
+  const closed=!a.connected&&!switching&&f.retry==='closed'
+  const checking=!a.connected&&(switching||['available','checking'].includes(a.restore))
   const unavailable=!a.connected&&a.restore==='unavailable'
   const errorPage=gateway||progress||stopped
-  const current=f.done?3:a.connected?2:!checking&&!unavailable&&!errorPage&&(a.cdp_open||a.restore==='login')?1:0
+  const pageOnly=daily&&!a.connected&&!a.cdp_open&&!done&&!errorPage&&!checking
+  const verify=pageOnly?a.page_state==='signed_in':
+    !checking&&!unavailable&&!errorPage&&!closed&&(a.cdp_open||a.restore==='login')
+  const current=done?3:a.connected?2:verify?1:0
   const who=[a.student_name,a.campus_name].filter(Boolean).map(e).join(' · ')
   const titles=['先登录学校选课系统','登录后，回到这里验证','读取你的本学期课程','可以开始排课了']
   const body=[
@@ -65,13 +83,13 @@ export function welcome(a,f){
     tip='下次切回助手时，用 Alt + Tab 或最小化学校窗口。'
   }else if(checking){
     titles[0]='正在检查登录状态'
-    body[0]='工作台正在核对专用浏览器里的登录状态。验证成功后，会自动打开你的课表或进入读取课程这一步。'
+    body[0]=managed?'正在后台检查上次登录。助手会尝试进入上次的选课轮次，核验账号并刷新课程。':'工作台正在核对专用浏览器里的登录状态。验证成功后，会自动打开你的课表或进入读取课程这一步。'
     act=f.retry==='checking'?'welcomeStopRetry':'welcomeRestore'
     label=act==='welcomeStopRetry'?'停止检测':'正在连接工作台…'
-    tip='如果学校窗口已经打开，请先保留它。'
+    tip=managed?'需要重新登录时，学校窗口会自动打开。':'如果学校窗口已经打开，请先保留它。'
   }else if(unavailable){
     titles[0]='暂时无法确认登录状态'
-    body[0]='点「重新检测」会检查助手打开的学校页。如果页面已关闭，会自动重新打开。'
+    body[0]=managed?'点「重新检测」检查独立 Edge 中的学校选课页。如果页面已关闭，助手会重新打开。':'点「重新检测」会检查助手打开的学校页。如果页面已关闭，会自动重新打开。'
     act='welcomeRestore'
     label='重新检测'
     tip='如果学校页还在加载，请等几秒再检测。'
@@ -79,7 +97,102 @@ export function welcome(a,f){
     titles[1]='学校需要你登录'
     body[1]='请在学校窗口完成登录。看到本科选课页后，不要关掉它，按 Alt + Tab 回到这里验证。'
   }
-  const hint=f.error||(errorPage||checking?'':a.error)||''
+  if(a.direct_enabled&&!errorPage&&!checking&&!unavailable&&!closed){
+    if(current===0)tip='学校登录和账号验证会自动直连，无需关闭 VPN。'
+    if(current===1&&a.direct_ready)tip='已启用学校直连。请在助手打开的窗口登录。'
+    if(current===2&&a.direct_used)tip='已通过直连核验账号。读取课程不会提交选课。'
+  }
+  if(managed){
+    const openWindow=btn('welcomeShow','打开学校窗口','','reopen')
+    if(switching){
+      titles[0]='正在切换学校窗口'
+      body[0]='助手正在切换独立 Edge 的运行方式。请稍候，切换完成后会继续检查登录状态。'
+      label='正在切换…'
+      retry=''
+      tip='请保留工作台。'
+    }else if(background&&errorPage){
+      if(progress){
+        body[0]='助手会在后台重新打开选课入口。无需手动刷新。'
+        tip='需要重新登录时，学校窗口会自动打开。'
+      }else if(gateway&&!stopped){
+        body[0]='学校页面暂时无法加载。请稍后重试或检查校园网连接。'
+        label='重新检测'
+      }else body[0]='点下方按钮继续在后台检查登录状态。'
+      retry=openWindow
+    }else if(unavailable){
+      body[0]='请先重新检测。如果仍无法确认登录状态，可手动打开学校窗口检查。'
+      retry=openWindow
+    }else if(closed){
+      body[0]='助手可以在后台恢复上次登录。需要你登录时会自动打开学校窗口。'
+      label='重新检测'
+      tip='也可以手动打开学校窗口。'
+      retry=openWindow
+    }else if(!errorPage&&!checking&&current===0){
+      titles[0]='登录学校选课系统'
+      body[0]='独立 Edge 会在后台检查上次登录。需要你登录时才会打开学校窗口。进入选课列表后会自动核验账号并刷新课程。'
+      label='检查登录状态'
+      tip=a.direct_enabled?'助手会尝试通过校园网直连学校网站。':'只在学校窗口输入账号和密码。'
+    }else if(current===1){
+      titles[1]='请在学校窗口登录'
+      body[1]='请在独立 Edge 窗口完成登录。进入选课列表后，助手会自动核验账号并回到后台。'
+      if(a.page_kind==='course'){
+        titles[1]='正在进入选课列表'
+        body[1]='助手正在尝试恢复上次的轮次并点击「开始选课」。进入列表后会自动核验账号并刷新课程。'
+        if(a.round_step==='manual'){
+          titles[1]='请在学校窗口选择轮次'
+          body[1]='首次使用或无法确定上次轮次时，请选择已开放的轮次并点「确认」。如果仍停在首页，请点「开始选课」。进入列表后会自动刷新课程。'
+        }
+      }
+      if(background){
+        if(a.page_kind!=='course'){
+          titles[1]='正在检查登录状态'
+          body[1]='独立 Edge 正在后台连接学校。需要重新登录时，学校窗口会自动打开。'
+        }
+        act='welcomeShow'
+        label='打开学校窗口'
+        if(a.page_kind==='course'&&a.round_step==='manual'){
+          titles[1]='请手动选择选课轮次'
+          body[1]='未能自动进入上次轮次。打开学校窗口，选择开放的轮次并点「确认」和「开始选课」。'
+          label='手动选择轮次'
+        }
+        retry=btn('welcomeRestore','重新检测','','reopen')
+        tip=a.direct_ready?'正在通过校园网直连学校网站。':'请保留工作台。'
+      }else if(a.direct_enabled&&a.direct_ready)tip='已启用校园网直连。请保留选课页。'
+    }else if(current===2&&f.busy){
+      titles[2]='正在更新课程'
+      body[2]='助手正在读取可选课程、官方已选和预选志愿。请保留工作台。'
+    }else if(current===2&&f.cached){
+      retry=btn('welcomeCached','使用已保存的课程目录','','reopen')+retry
+      tip='已保存的目录和已选记录可能不是最新的，请在选课前核对。'
+    }
+    if(current===2&&background&&f.error)retry+=openWindow
+  }else if(pageOnly){
+    const state=Object.hasOwn(edgePages,a.page_state)?a.page_state:'idle'
+    const recheck=!['idle','network','expired'].includes(state)
+    titles[current]=edgePages[state][0]
+    body[current]=edgePages[state][1]
+    act=recheck?'welcomePageCheck':'welcomeLaunch'
+    label=recheck?'重新检测登录状态':'打开学校登录页'
+    tip=state==='signed_in'?'可以直接在学校网页选课。连接扩展后，助手才能核验账号。':'请让选课标签页在前台停留几秒，再切回这里。'
+    retry=(recheck?btn('welcomeLaunch','重新打开学校登录页','','reopen'):btn('welcomePageCheck','检测已打开的选课页','','reopen'))+
+      btn('edgeSetup','连接扩展以读取课程','','reopen')
+  }else if(daily){
+    if(current===0&&!errorPage&&!checking){
+      titles[0]=unavailable?'请重新连接学校标签页':'用当前 Edge 登录'
+      body[0]='点击下方按钮，在你平时的 Edge 里打开选课官网。已有的学校登录仍有效时，可以直接进入。'
+      label='打开学校登录窗口'
+      act='welcomeLaunch'
+      tip='请保留学校标签页，等待助手核验账号。'
+      retry=btn('edgeSetup','连接扩展以读取课程','','reopen')
+    }
+    if(current===1){
+      titles[1]='等待学校确认登录'
+      body[1]='请在刚打开的学校标签页完成登录，进入本科选课页后保留该标签页。助手会自动核验账号。'
+      tip='可以直接点回工作台标签页查看结果。'
+      retry=btn('welcomeRestore','重新打开学校标签页','','reopen')
+    }
+  }
+  const hint=f.error||(pageOnly?a.page_error:errorPage||checking?'':a.error)||''
   return `<div class="introWrap"><div class="introMain">
   <div class="introLeft">
     <div class="blankWeek" aria-hidden="true">
@@ -101,10 +214,10 @@ export function welcome(a,f){
       <div class="introContent" aria-live="polite">
         ${current>=2?'<div class="who"><i class="status"></i>已验证 · '+(who||'本人账号')+'</div>':''}
         <h2>${titles[current]}</h2><p>${body[current]}</p>
-        ${f.done?`<div class="totals">目录 ${f.count} 个班　已选 ${f.fixed} 个班　志愿 ${f.wishes} 条</div>`:''}
+        ${done?`<div class="totals">目录 ${f.count} 个班　已选 ${f.fixed} 个班　志愿 ${f.wishes} 条</div>`:''}
         ${hint?`<div class="helpError" role="alert">${e(hint)}</div>`:f.notice?`<div class="totals" role="status">${e(f.notice)}</div>`:''}
         ${progress?`<div id="loginRetry" class="totals" role="timer" aria-live="off">${e(progress)}</div>`:''}
-        <button class="primary startAction" data-act="${act}" ${f.busy||f.disconnected||a.restore==='available'?'disabled':''}>${f.busy?'<i class="spin"></i>'+e(f.busy):progress||checking?label:label+' <span>→</span>'}</button>
+        <button class="primary startAction" data-act="${act}" ${f.busy||f.disconnected||switching||a.restore==='available'?'disabled':''}>${f.busy?'<i class="spin"></i>'+e(f.busy):progress||checking?label:label+' <span>→</span>'}</button>
         <small>${tip}</small>${!f.busy?retry:''}
       </div>
       <div class="tourEntry">${btn('manual','手动课表 · 免登录','','tone0')}${btn('tour','看排课图解 →')}</div>

@@ -2,7 +2,7 @@ import {prepare,conflict,issues,groupIssues,openingTime,chinaTime,solve,unique,e
 import {openManual,closeManual} from './manual.js'
 import {timetable,ghostMarkup} from './timetable.js'
 import {calendar,download,png} from './exporter.js'
-import {shell,planner,library,seatLeft,smart,command,radar,settings,results,diagList,tool,btn,chip} from './views.js'
+import {shell,planner,library,seatLeft,smart,command,radar,stage2Panel,settings,results,diagList,tool,btn,chip} from './views.js'
 import {welcome,tourBody,retryProgress} from './welcome.js'
 
 const $=selector=>document.querySelector(selector), dialog=$('dialog')
@@ -28,8 +28,9 @@ const activeGroups=()=>plan().groups.filter(g=>by[g[0]]&&!fixed().some(c=>c.key=
 const nextOpening=()=>run.active?run.begin:openingTime(activeGroups(),by,data.batches)
 const checkGroups=groups=>groupIssues(groups.map(g=>g.map(id=>by[id])),fixed(),s.creditLimit)
 const online=()=>ws?.readyState===1
+const stageTarget=()=>auth.managed_edge&&auth.connected&&data&&!data.demo&&auth.stage2?.class_id?auth.stage2:null
 const bellCampus=()=>Object.keys(campusPeriods).find(k=>campusPeriods[k].join()===periods.join())
-const context=()=>({s,data,all,by,page,ui,list:list(),plan:plan(),run,online:online(),offset,batch:batch(),opening:nextOpening(),problems:checkGroups(activeGroups()),watch,auth,diag,pending,bellCampus:bellCampus()})
+const context=()=>({s,data,all,by,page,ui,list:list(),plan:plan(),run,online:online(),offset,batch:batch(),opening:nextOpening(),problems:checkGroups(activeGroups()),watch,auth,diag,pending,stage2:stageTarget(),bellCampus:bellCampus()})
 const toggle=(a,k)=>a.includes(k)?a.filter(x=>x!==k):[...a,k]
 const icons=()=>window.lucide?.createIcons()
 const effectiveOffsetMs=()=>auth?.clock_synced?(offset+(auth.server_offset_ms||0)):offset
@@ -52,6 +53,106 @@ async function api(url,opts) {
   return r.json()
 }
 const postApi=(url,body={})=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+
+// Only the service follows school rounds. The UI reads local status and can
+// explicitly arm or stop one versioned target, never submit on a timer.
+let stageConfirmation=null,stageSaving=false,stageReading=false,stageReload=false
+function updateStage(result) {
+  if(!result?.ok||!Object.hasOwn(result,'stage2'))throw Error('自动补选状态暂时无法核对')
+  if(JSON.stringify(auth.stage2)===JSON.stringify(result.stage2))return
+  auth.stage2=result.stage2
+  const card=$('#stage2Card')
+  if(!card)return
+  const target=stageTarget()
+  card.hidden=!target
+  card.innerHTML=stage2Panel(target,page===1)
+}
+
+async function refreshStage(){
+  if(leaving||stageSaving||!online())return
+  if(stageReload){
+    await writes
+    if(leaving||dirty||run.active||intro?.busy||stageSaving||dialog.open||
+      document.querySelectorAll('dialog[open]').length||document.activeElement?.matches('input[data-bind],textarea,[contenteditable]'))return
+    stageReload=false
+    return location.reload()
+  }
+  if(stageReading||intro||![1,2].includes(page)||!stageTarget())return
+  const session=auth,previous=auth.stage2
+  stageReading=true
+  try {
+    const res=await api('stage2',{signal:AbortSignal.timeout(6000)})
+    if(!leaving&&!stageSaving&&auth===session&&auth.stage2===previous&&!intro)updateStage(res)
+  } catch {
+    if(auth===session&&auth.stage2===previous&&!intro&&!stageSaving)
+      updateStage({ok:true,stage2:{...previous,stale:true,can_enable:false,detail:'暂时无法更新状态，请检查工作台连接。'}})
+  } finally {stageReading=false}
+}
+
+function confirmStage(id){
+  const t=stageTarget()
+  if(!t||id!==t.class_id||t.enabled||!t.can_enable||!t.revision||stageSaving)return
+  if(run.active)return notify('请先结束当前任务')
+  stageConfirmation={session:auth,id,revision:t.revision}
+  show('确认启用第二阶段自动补选',`<div class="stack">
+    <strong>${e(t.course_name)} · ${e(t.teacher)}</strong>
+    <p>课程号 ${e(t.course_number)} · 班号 ${e(id)}<br>${e(t.opens_at)} 至 ${e(t.ends_at)}（北京时间）</p>
+    <p>只有学校明确落选、未选同课且没有冲突时，才会在有余量并通过资格核验后自动提交本班申请，无需再次确认。</p>
+    <p>已选中就停止。结果不明时不重发，不退课，不换班。请保持电脑唤醒、工作台打开和网络连接。</p>
+    <div class="flow">${btn('close','取消','','tone5')}${btn('stage2Confirm','确认启用',id,'primary')}</div>
+  </div>`)
+}
+
+async function changeStage(id,enabled){
+  const session=auth,t=stageTarget(),checked=stageConfirmation
+  stageConfirmation=null
+  if(enabled){
+    if(!checked||!dialog.open)return
+    dialog.close()
+    if(checked.session!==session||checked.id!==id||checked.revision!==t?.revision||!t?.can_enable||run.active)
+      return notify('任务或登录状态已变化，请重新核对')
+  }
+  if(!t||id!==t.class_id||!t.revision||t.enabled===enabled||stageSaving||!online())return
+  stageSaving=true
+  try {
+    const res=await postApi('stage2',{enabled,class_id:id,revision:t.revision})
+    if(auth!==session||leaving||intro)return
+    updateStage(res)
+    notify(res.stage2?.enabled?'第二阶段自动补选已启用':'自动补选已停止，请核对任务状态')
+  } finally {stageSaving=false}
+}
+
+function edgeMessage(message){
+  return new Promise(resolve=>{
+    if(!window.chrome?.runtime?.sendMessage)return resolve(null)
+    const timer=setTimeout(()=>resolve(null),message.type==='coursekit-status'?2500:22000)
+    try{
+      chrome.runtime.sendMessage(auth.extension_id,message,result=>{
+        clearTimeout(timer)
+        resolve(chrome.runtime.lastError?null:result)
+      })
+    }catch{clearTimeout(timer);resolve(null)}
+  })
+}
+function setupEdge(){
+  show('连接扩展以核验账号（可选）',`<div class="stack">
+    <p>直接打开官网、识别登录页面均无需扩展。只有核验本人账号和读取课程时才需要连接。</p>
+    <ol><li>点击下方「打开扩展文件夹」，记下这个文件夹的位置。</li>
+    <li>在 Edge 地址栏打开 <b>edge://extensions</b>，打开「开发人员模式」。</li>
+    <li>点「加载解压缩的扩展」，选择整个 <b>EdgeExtension-1.3.0</b> 文件夹，回来点「已安装，连接学校」。</li></ol>
+    <small>扩展需要 Edge 代理权限。只将暨大域名送往本机直连服务，不会修改 Windows 或 VPN 设置。可在扩展图标中随时关闭直连。</small>
+    <div class="flow">${btn('edgeFolder','打开扩展文件夹','','tone0')}${btn('edgeConnect','已安装，连接学校','','primary')}</div>
+  </div>`)
+}
+async function linkEdge(){
+  const ext=await edgeMessage({type:'coursekit-status'})
+  if(!ext?.version)throw Error('未检测到选课助手扩展。请在当前 Edge 个人资料中启用扩展，或直接打开学校登录页。')
+  const data=await postApi('edge/prepare')
+  const reply=await edgeMessage({type:'coursekit-connect',nonce:data.nonce})
+  if(!reply?.ok)throw Error(reply?.error||'未能连接 Edge 扩展，请检查扩展是否已启用。')
+  localStorage.setItem('coursekit-edge','1')
+  return {ok:true,auth:await api('auth/status')}
+}
 
 let writes=Promise.resolve(),dirty=false
 function save() {
@@ -77,7 +178,7 @@ async function sync() {
 
 async function refreshAuth() {
   if(run.active)return notify('任务运行中，请结束后再验证登录')
-  notify('正在验证独立浏览器中的登录状态…')
+  notify('正在核对学校标签页的登录状态…')
   watch.on=false
   clearTimeout(watch.timer)
   const old=auth
@@ -88,7 +189,7 @@ async function refreshAuth() {
   await sync()
   await refreshPending()
   render()
-  notify(auth.connected?'已验证登录，请从教务刷新本学期课程目录':auth.error||'请先在独立浏览器中完成登录并进入选课页')
+  notify(auth.connected?'已验证登录，请从教务刷新本学期课程目录':auth.error||'请在学校标签页完成登录并进入选课页')
 }
 
 function rememberResults(verified=[],registered=[],replace=false,unresolved=null) {
@@ -111,6 +212,16 @@ function rememberResults(verified=[],registered=[],replace=false,unresolved=null
     else if(confirmed.includes(step.cid))step.phase='已核实选中'
     else if(wishes.includes(step.cid))step.phase='志愿已登记'
   }
+}
+
+function applyOfficialResults(res) {
+  if(!res?.ok||!Array.isArray(res.class_ids)||!Array.isArray(res.wish_ids))
+    throw Error('暂时无法核对官方已选与志愿，保留已有记录')
+  if(Array.isArray(res.pending_items))pending.items=res.pending_items
+  rememberResults(res.class_ids,res.wish_ids,true,res.unresolved_ids)
+  // School ranks are evidence of registration, separate from editable preferences.
+  s.registeredRanks=Object.fromEntries((res.items||[]).filter(row=>row.batch_type==='01'&&
+    s.registered.includes(row.class_id)&&['1','2','3'].includes(row.wish)).map(row=>[row.class_id,row.wish]))
 }
 
 async function refreshPending(recheck=false,releaseId=null) {
@@ -176,7 +287,13 @@ function connect() {
   ws=new WebSocket(`ws://${location.host}/ws`)
   ws.onopen=async()=>{
     if(intro?.disconnected)return location.reload()
+    if(intro&&autoScanPending(auth))return advanceIntro('welcomeScan')
     if(intro&&auth.restore==='available')return advanceIntro('welcomeRestore')
+    if(intro&&auth.everyday_edge&&!auth.cdp_open&&!auth.connected&&
+      localStorage.getItem('coursekit-edge')==='1'&&!intro.busy){
+      const state=await edgeMessage({type:'coursekit-status'})
+      if(state?.allowRestore&&intro&&!intro.busy&&!state.connected)return advanceIntro('welcomeRestore')
+    }
     if(!intro){await refreshPending();render()}
   }
   ws.onclose=()=>{
@@ -191,6 +308,10 @@ function connect() {
   }
   ws.onmessage=ev=>{
     const m=JSON.parse(ev.data)
+    if(m.type==='stage2_refresh'){
+      stageReload=true
+      return refreshStage()
+    }
     if(m.type==='step'||m.phase==='checking'){
       run.armed=false
       run.checking=m.phase==='checking'
@@ -224,10 +345,21 @@ function sendRehearse() {
   ws.send(JSON.stringify({type:'rehearse',dry_run:true,groups:run.groups,delay:s.delay,...run.envelope}))
 }
 
+function reservedForStage(id) {
+  const target=stageTarget()
+  return target&&(target.enabled||['pending','selected'].includes(target.phase))&&
+    (target.class_id===id||target.course_number&&target.course_number===by[id]?.course_number)
+}
+
 function prepareGroups(mode,singleId=null) {
   const isGeneral=id=>by[id]?.batch_type==='01'
   let groups=singleId?[[singleId]]:activeGroups().map(g=>[...g])
   if(mode==='generalRun'||mode==='liveGeneral')groups=groups.filter(g=>isGeneral(g[0]))
+  if(mode.startsWith('live')&&groups.some(g=>g.some(reservedForStage))){
+    groups=groups.filter(g=>!g.some(reservedForStage))
+    notify('已跳过第二阶段自动补选的同一门课，请在余量页查看状态')
+    if(!groups.length)return null
+  }
   if(!groups.length){notify('当前没有可提交的课程');return null}
   if(checkGroups(groups).length){review(groups);return null}
   if(groups.flat().some(id=>!Object.hasOwn(data.courses,id))){
@@ -308,6 +440,7 @@ function askConfirmLive(mode,singleId=null) {
 
 function executeLive({mode,groups,begin,envelope:checked,student,wishes}) {
   maySubmit()
+  if(groups.flat().some(reservedForStage))throw Error('自动补选状态已变化，请重新核对')
   if(mode==='liveSingle'&&(watch.error||!(seatLeft(by[groups[0][0]])>0)))throw Error('当前余量已失效，请重新探测')
   if(student!==auth.student_code||JSON.stringify(checked)!==JSON.stringify(envelope())||checkGroups(groups).length)
     throw Error('课程或登录信息已变动，请重新核对')
@@ -398,7 +531,7 @@ function render(animatePage=false) {
   if(intro){
     document.body.className='welcoming'
     $('header').innerHTML='<h1><i data-lucide="graduation-cap"></i>暨大选课助手</h1><div class="grow"></div><small>'+
-      (auth.connected?'已验证本人账号':'尚未验证账号')+'</small>'
+      (auth.connected?'已验证本人账号':auth.page_state==='signed_in'?'已识别学校登录 · 账号未核验':'尚未验证账号')+'</small>'
     $('nav').innerHTML=''
     $('main').innerHTML=welcome(auth,intro)
     icons()
@@ -529,9 +662,9 @@ function openConnectionModal() {
       ${data.demo?chip('示例课程仅供排课和彩排',4):''}
     </div>
     ${auth.error?`<small class="bad">${e(auth.error)}</small>`:''}
-    <p>请在本人校区开放后，使用独立浏览器自行登录、完成验证并进入选课页面。回到这里验证会话，再更新教务目录。</p>
+    <p>${auth.managed_edge?'独立 Edge 默认在后台运行。学校要求登录时会自动显示窗口。手动打开学校窗口后，助手将重新核验账号。':'请保留学校选课标签页。工作台通过浏览器核验本人账号，再读取课程目录。'}</p>
     <div class="flow">
-      ${btn('launchCdp','打开登录浏览器','','primary')}
+      ${btn('launchCdp',auth.managed_edge?'打开学校窗口':'打开登录浏览器','','primary')}
       ${btn('refreshCdp','验证本人会话','','tone0')}
       ${btn('openCloudScan','更新教务目录','','tone3')}
     </div>
@@ -583,7 +716,8 @@ function detail(c) {
     <div class="flow">${chip(e(c.teacher))}${chip(c.credits+' 学分',1)}${chip(e(c.nature),2)}${chip(e(c.teaching_class_type),3)}</div>
     <small>课号 ${e(c.key)} · 教学班 ${c.id}</small><div>${e(c.time_place)}</div>
     <div>考试 ${e(c.examText||'未提供')}</div><small>${e(c.batch_name)} · ${e(c.batch_type)}<br>${e(c.batch_code)}</small>
-    ${c.can_select==='0'?chip('当前不可选。开选前可在指挥室确认定时，届时复核资格。',4):''}
+    ${c.eligibility_source==='canchoose'&&c.can_select==='1'?chip('官网资格检查通过，提交前会复核',0):''}
+    ${c.can_select==='0'?chip(c.eligibility_source==='conflict'?'官网标记时间冲突':c.eligibility_source==='canchoose'?'官网检查未通过':'当前不可选，请核对已选记录或选课条件。',4):''}
     ${c.test_class_id?chip('实验班 '+e(c.test_class_id),1):''}
     ${c.has_test&&!c.test_class_id?'<small>未确定实验班，请在教务官网核对并完成实验班选择。本工具不会自动代选。</small>':''}
     ${c.also_listed?.length?'<small>同一班也出现在 '+e(c.also_listed.join('、'))+'，按方案内入口处理。</small>':''}
@@ -828,10 +962,13 @@ document.addEventListener('click',async ev=>{
         show('排课图解 · 虚构示例，仅供练习',tourBody(tourPage),true)
         return
       }
-      case 'welcomeLaunch':case 'welcomeStopRetry':case 'welcomeRestore':case 'welcomeVerify':case 'welcomeScan':case 'welcomeEnter':
+      case 'welcomeShow':case 'welcomeLaunch':case 'welcomePageCheck':case 'welcomeStopRetry':case 'welcomeRestore':case 'welcomeVerify':case 'welcomeScan':case 'welcomeCached':case 'welcomeEnter':
         return await advanceIntro(act,true)
       case 'nav':return go(+id)
-      case 'close':return dialog.close()
+      case 'close':stageConfirmation=null;return dialog.close()
+      case 'stage2Start':return confirmStage(id)
+      case 'stage2Confirm':return await changeStage(id,true)
+      case 'stage2Stop':return await changeStage(id,false)
       case 'command':return go(1)
       case 'recovery':return showRecovery()
       case 'exportRecovery':{
@@ -839,10 +976,26 @@ document.addEventListener('click',async ev=>{
         const wishes=Object.fromEntries(p.groups.flat().filter(cid=>s.wishes[cid]).map(cid=>[cid,s.wishes[cid]]))
         return download('Recovered_Plan_'+(+id+1)+'.json',new Blob([JSON.stringify({...p,wishes},null,2)],{type:'application/json'}))
       }
+      case 'edgeFolder':await postApi('edge/folder');return notify('扩展文件夹已打开。请在 Edge 中选择该文件夹。')
+      case 'edgeSetup':{
+        const ext=await edgeMessage({type:'coursekit-status'})
+        return ext?.version?await advanceIntro('welcomeRestore',true):setupEdge()
+      }
+      case 'edgeConnect':{
+        const ext=await edgeMessage({type:'coursekit-status'})
+        if(!ext?.version)return notify('当前 Edge 还没检测到扩展。请确认已加载并启用，或关闭这里直接打开学校官网。')
+        dialog.close()
+        return await advanceIntro('welcomeRestore',true)
+      }
       case 'connection':return openConnectionModal()
       case 'launchCdp':{
         if(run.active)return notify('请先结束当前任务')
-        const res=await postApi('auth/launch-browser')
+        if(auth.managed_edge){
+          await writes
+          if(run.active||dirty)return notify('请先结束任务并保存当前课表')
+        }
+        const res=auth.everyday_edge?await linkEdge():await postApi('auth/launch-browser',auth.managed_edge?{manual:true,show:true}:{})
+        if(!res)return
         auth=res.auth||auth
         dialog.close()
         if(!auth.connected){
@@ -851,7 +1004,7 @@ document.addEventListener('click',async ev=>{
           return render()
         }
         render()
-        return notify(res.message||'请在独立浏览器中手动登录，完成后点击验证本人会话')
+        return notify(res.message||(auth.managed_edge?'已打开学校窗口。完成操作后助手会自动核验。':'请在学校标签页登录，完成后点击验证本人会话'))
       }
       case 'refreshCdp':dialog.close();return await refreshAuth()
       case 'reconcile':{
@@ -889,9 +1042,7 @@ document.addEventListener('click',async ev=>{
         if(data.demo)return notify('请先更新教务课程目录')
         dialog.close()
         notify('正在同步已选课程与预选志愿…')
-        const res=await api('cloud/selected')
-        if(res.error||res.ok===false||!Array.isArray(res.class_ids))throw Error(res.error||'暂时无法核对官方已选，保留已有记录')
-        rememberResults(res.class_ids,res.wish_ids,true,res.unresolved_ids)
+        applyOfficialResults(await postApi('cloud/selected'))
         save()
         render()
         if(s.unresolved.length){go(1);return notify('有班号需人工核对，已暂停提交')}
@@ -1099,7 +1250,11 @@ function restoreCatalog(catalog,stored){
   indexCourses()
   return isolateStaleState()
 }
+// The service grants one refresh per verified school session, shared by all tabs.
+const autoScanPending=a=>a.managed_edge&&a.connected&&a.auto_scan===true
+const sameAccount=(a,b)=>a.connected&&b.connected&&a.student_code===b.student_code&&a.campus===b.campus
 function lockPlanner(){
+  stageConfirmation=null
   closeManual()
   watch.on=false
   clearTimeout(watch.timer)
@@ -1112,12 +1267,15 @@ function lockPlanner(){
   Object.assign(pending,{items:[],error:'',busy:false})
   intro={busy:'',error:'',scanned:false,done:false,retry:auth.restore==='checking'?'checking':'idle'}
   render()
-  if(online()&&auth.restore==='available')advanceIntro('welcomeRestore')
+  if(online()&&autoScanPending(auth))advanceIntro('welcomeScan')
+  else if(online()&&auth.restore==='available')advanceIntro('welcomeRestore')
   else if(shouldCheckWindow())scheduleLoginCheck()
 }
 // The service owns the retry loop. Only read local status here, even after refocusing.
 let checkGeneration=0,loginTimer
 function shouldCheckWindow(){
+  if(auth.managed_edge&&auth.edge_switching)return true
+  if(auth.everyday_edge&&auth.page_watching&&!auth.connected)return true
   if(auth.connected||auth.restore==='available'||auth.restore==='unavailable')return false
   return auth.cdp_open||auth.restore==='checking'
 }
@@ -1126,9 +1284,39 @@ function cancelLoginCheck(){
   return ++checkGeneration
 }
 function applyLoginStatus(f,status){
+  if(status.managed_edge&&status.edge_switching){
+    const changed=!auth.edge_switching||f.retry!=='checking'
+    auth={...status,restore:'checking',connected:false}
+    Object.assign(f,{retry:'checking',gateway:'',attempts:0,seconds:0,error:'',notice:''})
+    if(changed)render()
+    return
+  }
   if(status.connected){
     cancelLoginCheck()
+    if(autoScanPending(status)&&online()){
+      auth=status
+      return advanceIntro('welcomeScan')
+    }
     return location.reload()
+  }
+  const pageChanged=status.managed_edge&&(auth.page_kind!==status.page_kind||auth.round_step!==status.round_step||
+    auth.background_edge!==status.background_edge||auth.edge_switching!==status.edge_switching)
+  if(status.managed_edge){
+    auth.background_edge=status.background_edge
+    auth.edge_switching=status.edge_switching
+    auth.page_kind=status.page_kind
+    auth.round_step=status.round_step
+    auth.cdp_open=Boolean(status.cdp_open)
+    auth.direct_ready=status.direct_ready
+    auth.direct_used=status.direct_used
+    auth.error=status.error||''
+  }
+  if(status.everyday_edge&&!status.cdp_open&&status.page_state&&status.page_state!=='idle'){
+    const changed=auth.page_state!==status.page_state||auth.page_error!==status.page_error||auth.page_watching!==status.page_watching
+    auth=status
+    Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0})
+    if(changed)render()
+    return
   }
   let retry=status.retry||'idle'
   if(retry==='idle'&&status.restore==='checking')retry='checking'
@@ -1138,7 +1326,7 @@ function applyLoginStatus(f,status){
   const previous=retryProgress(f)
   const restore=retry==='stopped'||retry==='closed'?'none':status.restore==='unavailable'?'unavailable':retry==='ready'?'login':
     status.restore||(retry==='checking'||retry==='waiting'?auth.restore:'none')
-  const changed=f.retry!==retry||f.gateway!==gateway||auth.restore!==restore
+  const changed=pageChanged||f.retry!==retry||f.gateway!==gateway||auth.restore!==restore||Boolean(status.managed_edge&&status.error&&status.error!==f.error)
   auth.restore=restore
   Object.assign(f,{retry,gateway,attempts:Number(status.attempts)||0,seconds:Number(status.seconds)||0})
   if(retry==='closed'){
@@ -1150,7 +1338,7 @@ function applyLoginStatus(f,status){
   }else if(retry==='ready'){
     auth.cdp_open=true
     f.error=status.error||''
-    f.notice=f.error?'':'请在学校窗口完成登录。'
+    f.notice=f.error||auth.managed_edge?'':'请在学校窗口完成登录。'
   }else if(gateway||retry==='stopped'||retryProgress(f)){
     f.notice=''
   }
@@ -1168,13 +1356,18 @@ function scheduleLoginCheck(delay=800){
     const status=await api('auth/status?window=1',{signal:AbortSignal.timeout(5000)}).catch(()=>null)
     if(!current())return
     if(status)applyLoginStatus(f,status)
-    if(current()&&(f.retry==='checking'||f.retry==='waiting'))loginTimer=setTimeout(inspect,1000)
+    if(current()&&(auth.page_watching||f.retry==='checking'||f.retry==='waiting'||((auth.everyday_edge||auth.managed_edge)&&f.retry==='ready')))loginTimer=setTimeout(inspect,1200)
   }
   loginTimer=setTimeout(inspect,delay)
 }
 async function advanceIntro(action,manual=false){
   if(!intro||intro.busy||intro.disconnected)return
+  if(auth.managed_edge&&auth.edge_switching)return
+  const show=action==='welcomeShow'
+  if(show&&(!auth.managed_edge||!manual))return
   const f=intro
+  const current=()=>intro===f&&!f.disconnected&&!leaving
+  const automatic=action==='welcomeScan'&&!manual&&autoScanPending(auth)
   cancelLoginCheck()
   f.error=''
   f.notice=''
@@ -1191,16 +1384,33 @@ async function advanceIntro(action,manual=false){
     if(shouldCheckWindow())scheduleLoginCheck(0)
   }
   try{
-    if(action==='welcomeRestore'){
+    if(auth.everyday_edge&&(action==='welcomeLaunch'||action==='welcomePageCheck')&&!auth.cdp_open){
+      const checkOnly=action==='welcomePageCheck'
+      busy(checkOnly?'正在检测学校页面…':'正在打开日常 Edge…')
+      const res=await postApi(checkOnly?'edge/watch':'edge/open')
+      if(f!==intro||f.disconnected||leaving)return
+      auth=res.auth
+      Object.assign(f,{retry:'idle',gateway:'',attempts:0,seconds:0,scanned:false,done:false})
+      if(auth.page_watching)scheduleLoginCheck()
+    }else if(auth.everyday_edge&&(action==='welcomeLaunch'||action==='welcomeRestore')){
+      busy('正在连接本机 Edge…')
+      const res=await linkEdge()
+      if(!res)return
+      auth=res.auth
+      if(auth.connected)return location.reload()
+      Object.assign(f,{retry:'ready',gateway:'',attempts:0,seconds:0})
+      scheduleLoginCheck()
+    }else if(action==='welcomeRestore'){
       await resumeLogin()
     }else if(action==='welcomeStopRetry'){
+      if(auth.everyday_edge)localStorage.removeItem('coursekit-edge')
       busy('正在停止重试…')
       const status=await postApi('auth/stop-retry')
       if(f===intro)applyLoginStatus(f,status)
-    }else if(action==='welcomeLaunch'){
-      Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0})
-      busy('正在打开学校登录窗口…')
-      const res=await postApi('auth/launch-browser',{manual})
+    }else if(action==='welcomeLaunch'||show){
+      Object.assign(f,{gateway:'',retry:'idle',attempts:0,seconds:0,done:false,scanned:false,cached:false})
+      busy(show?'正在打开学校窗口…':auth.managed_edge?'正在后台检查登录状态…':'正在打开学校登录窗口…')
+      const res=await postApi('auth/launch-browser',show?{manual:true,show:true}:{manual})
       if(f!==intro||f.disconnected||leaving)return
       auth=res.auth||auth
       if(auth.connected)return location.reload()
@@ -1212,38 +1422,52 @@ async function advanceIntro(action,manual=false){
       f.scanned=false
       auth=await postApi('auth/refresh')
       if(f!==intro||f.disconnected||leaving)return
+      if(autoScanPending(auth))return location.reload()
       // The tab may have closed between refocusing and clicking Verify.
+      if(auth.managed_edge&&auth.edge_switching)return scheduleLoginCheck()
       if(manual&&!auth.connected&&!auth.cdp_open)return await resumeLogin()
       if(!auth.connected){
         f.error=auth.error||'请先在学校窗口完成登录，进入选课页再验证。'
         if(shouldCheckWindow())scheduleLoginCheck()
       }
-    }else if(action==='welcomeScan'&&auth.connected){
-      if(!f.scanned){
+    }else if((action==='welcomeScan'||(action==='welcomeCached'&&f.cached))&&auth.connected){
+      let reuse=action==='welcomeCached'
+      if(!reuse&&!f.scanned){
         busy('正在读取课程，可能需要几分钟…')
-        const result=await postApi('cloud/scan',{keyword:'',include_qxkc:false})
+        const result=await postApi('cloud/scan',{keyword:'',include_qxkc:false,...(automatic?{auto:true}:{})})
+        if(!current())return
         if(!result.ok)throw Error('课程读取失败。请在学校窗口核对账号和开放批次。')
+        reuse=automatic&&result.skipped===true
         f.scanned=true
       }
-      busy('正在核对已选课程与志愿…')
-      const [cat,stored,selected,session]=await Promise.all([api('catalog'),api('state'),api('cloud/selected'),api('auth/status')])
-      if(cat.locked||cat.needs_scan||!cat.complete||!session.connected||auth.student_code!==session.student_code||auth.campus!==session.campus){
+      busy(reuse?'正在打开已保存的课程目录…':'正在核对已选课程与志愿…')
+      const selected=reuse?null:await postApi('cloud/selected')
+      if(!current())return
+      // Fetch the plan after the slow school calls, never from before the scan.
+      const [cat,stored,session]=await Promise.all([api('catalog'),api('state'),api('auth/status')])
+      if(!current())return
+      if(cat.locked||cat.needs_scan||!cat.complete||!sameAccount(auth,session)){
         f.scanned=false
         throw Error('账号或目录已变化，请重新验证后读取。')
       }
-      if(!selected.ok||!Array.isArray(selected.class_ids)||!Array.isArray(selected.wish_ids))throw Error('未能核对已选与志愿，请重试。')
+      if(!reuse&&(!selected?.ok||!Array.isArray(selected.class_ids)||!Array.isArray(selected.wish_ids)))throw Error('未能核对已选与志愿，请重试。')
       auth=session
       f.isolated=restoreCatalog(cat,stored)
-      rememberResults(selected.class_ids,selected.wish_ids,true,selected.unresolved_ids)
+      if(!reuse)applyOfficialResults(selected)
       await refreshPending()
-      save()
+      if(!current())return
+      if(!reuse)save()
       await writes
+      if(!current())return
       Object.assign(f,{done:true,count:Object.keys(cat.courses).length,fixed:s.fixed.length,wishes:s.registered.length})
       if(s.unresolved.length||s.missingFixed.length)f.error='部分已选课仍需核对。进入指挥室查看班号，补全目录后重新同步。'
       if(dirty)f.error='本地保存失败。进入工作台后请导出方案备份。'
-    }else if(action==='welcomeEnter'&&f.done&&auth.connected){
+      if((automatic||reuse)&&!f.error)action='welcomeEnter'
+    }
+    if(action==='welcomeEnter'&&f.done&&auth.connected){
       const latest=await api('auth/status')
-      if(!latest.connected||latest.student_code!==auth.student_code||latest.campus!==auth.campus){
+      if(!current())return
+      if(!sameAccount(auth,latest)){
         auth=latest
         return lockPlanner()
       }
@@ -1253,18 +1477,23 @@ async function advanceIntro(action,manual=false){
       else notify('已进入本人课表。左侧搜索课程，点「+首选」开始排课。')
     }
   }catch(error){
-    if(action==='welcomeRestore'||auth.restore==='checking'){
+    if(!auth.everyday_edge&&(action==='welcomeRestore'||auth.restore==='checking')){
       auth={...auth,connected:false,restore:'unavailable'}
       f.error='本次检测未完成，请稍后重试。'
       return
     }
     f.error=error.message
-    const current=await api('auth/status').catch(()=>null)
-    if(current){
-      if(!current.connected||current.student_code!==auth.student_code){f.scanned=false;f.done=false}
-      auth=current
+    const latest=await api('auth/status').catch(()=>null)
+    if(!current())return
+    if(latest){
+      if(!sameAccount(auth,latest)){f.scanned=f.done=f.cached=false}
+      else if(automatic){
+        const cat=await api('catalog').catch(()=>null)
+        f.cached=cat?.complete&&!cat.locked&&!cat.needs_scan
+      }
+      auth=latest
     }
-    if(f===intro&&auth.cdp_open&&!auth.connected)scheduleLoginCheck()
+    if(f===intro&&shouldCheckWindow())scheduleLoginCheck()
   }finally{
     if(intro===f){f.busy='';render()}
   }
@@ -1274,14 +1503,15 @@ async function init() {
   if(session)auth=session
   // Never fetch a previous owner's saved plan before startup verification.
   if(auth.restore&&auth.restore!=='none')auth.connected=false
-  const [catalog,stored]=auth.connected?await Promise.all([api('catalog'),api('state')]):[]
-  const ready=auth.connected&&!catalog.locked&&!catalog.needs_scan
+  const [catalog,stored]=auth.connected&&!autoScanPending(auth)?await Promise.all([api('catalog'),api('state')]):[]
+  const ready=auth.connected&&catalog&&!catalog.locked&&!catalog.needs_scan
   const isolated=ready?restoreCatalog(catalog,stored):false
   if(!ready)lockPlanner()
   else render(true)
   if(isolated)showRecovery()
   connect()
   setInterval(tick,80)
+  setInterval(refreshStage,12000)
 }
 window.addEventListener('focus',async()=>{
   if(intro&&!intro.busy&&shouldCheckWindow()){

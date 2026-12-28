@@ -35,7 +35,8 @@ mode=sys.argv[2]
 if mode=='reopen':
     port=auth.existing_login_port()
     assert auth.school_window_state(port)=='missing'
-    def reopen(exe, requested_port, profile, url):
+    def reopen(exe, requested_port, profile, url, pac=""):
+        assert not pac  # This source-only fixture must stay on the simulated network.
         assert (exe,requested_port)==('msedge.exe',0)
         assert pathlib.Path(profile)==base/'.browser_profile_edge'
         assert url=='https://jwxk.jnu.edu.cn'

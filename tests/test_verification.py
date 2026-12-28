@@ -49,10 +49,40 @@ class ReadResultsTests(unittest.TestCase):
 
     def test_volunteer_distinct_from_final(self):
         row = {"teachingClassID": "111", "chooseVolunteer": "1"}
-        self.get.return_value = response({"code": "1", "data": [row]})
-        self.assertEqual(read_results(self.auth, "B", "01"), [row])
-        self.assertTrue(self.get.call_args.args[0].endswith("/elective/volunteerResult.do"))
-        self.auth.build_headers.assert_called_once_with("01")
+        public = dict(teachingClassID="222", teachingClassType="XGXK", chooseVolunteer="2",
+                      electiveBatchCode="B", studentCode="SYNTHETIC", campus="1")
+        self.auth.campus = "1"
+        self.get.side_effect = [response({"code": "1", "data": [row]}), page(public)]
+        self.assertEqual(read_results(self.auth, "B", "01"), [row, public])
+        self.assertEqual([call.args[0].split("/")[-1] for call in self.get.call_args_list],
+                         ["volunteerResult.do", "publicCourseResult.do"])
+        self.assertEqual([call.args for call in self.auth.build_headers.call_args_list], [("01",), ("01",)])
+
+    def test_public_result_failure_cannot_clear_a_wish(self):
+        self.auth.campus = "1"
+        row = dict(teachingClassID="222", electiveBatchCode="B", chooseVolunteer="1")
+        for bad in (page(dict(row, studentCode="OTHER")), page(dict(row, campus="2")),
+                    page(dict(row, electiveBatchCode="C")), response({"code": 0}),
+                    page(row), requests.Timeout()):
+            with self.subTest(), self.assertRaises(ResultError):
+                self.get.side_effect = [page(row), bad]
+                read_results(self.auth, "B", "01")
+
+    def test_mixed_final_page_must_correspond_to_a_real_public_wish(self):
+        self.auth.campus = "1"
+        fixed = dict(teachingClassID="111", electiveBatchCode="R")
+        public = dict(teachingClassID="222", teachingClassType="XGXK", chooseVolunteer="1",
+                      electiveBatchCode="V", studentCode="SYNTHETIC", campus="1", courseNumber="009")
+        mixed = page(fixed, public, totalCount=2)
+        self.get.side_effect = [mixed, page(public)]
+        self.assertEqual(read_results(self.auth, "R"), [fixed])
+        self.assertTrue(self.get.call_args.args[0].endswith("/elective/publicCourseResult.do"))
+        self.assertEqual(self.get.call_args.kwargs["params"]["electiveBatchCode"], "V")
+        for bad in (page(), page(dict(public, teachingClassID="333")), page(dict(public, chooseVolunteer="2")),
+                    page(dict(public, courseNumber="008")), page(dict(public, testTeachingClassID="L"))):
+            with self.subTest(), self.assertRaises(ResultError):
+                self.get.side_effect = [mixed, bad]
+                read_results(self.auth, "R")
 
     def test_confirmed_empty_list(self):
         self.get.return_value = page(totalCount=0)

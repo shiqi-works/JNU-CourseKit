@@ -135,12 +135,17 @@ class WorkbenchTests(AioHTTPTestCase):
             port = first.getsockname()[1]
             with wb.bind(port) as second:
                 self.assertGreater(second.getsockname()[1], port)
-        with patch.object(wb.subprocess, "Popen") as popen, patch.object(wb, "browsers", return_value=["chrome.exe"]):
-            wb.launch("http://127.0.0.1:8765/")
-            argv = popen.call_args.args[0]
-            self.assertIn("--app=http://127.0.0.1:8765/", argv)
-            self.assertIn("--window-size=1440,900", argv)
-            self.assertTrue(argv[-1].endswith(".ui_app_profile"))
+        url="http://127.0.0.1:8765/"
+        with patch.object(wb,"_edge_path",return_value="msedge.exe"), \
+                patch.object(wb.subprocess,"Popen") as launch:
+            wb.launch(url)
+            self.assertEqual(launch.call_args.args[0],["msedge.exe",url])
+        with patch.object(wb,"_edge_path",return_value=None), \
+                patch.object(wb.os, "startfile", create=True) as system_open, \
+                patch.object(wb.webbrowser,"open") as browser_open, \
+                patch.object(wb, "browsers", side_effect=AssertionError):
+            wb.launch(url)
+            (system_open if wb.os.name=="nt" else browser_open).assert_called_once_with(url)
 
 
 if __name__ == "__main__":

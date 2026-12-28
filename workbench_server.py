@@ -18,8 +18,15 @@ from aiohttp import WSMsgType, web
 
 import jnu_auth
 import login_network
+import campus_direct
+import edge_link
+import edge_page
+import managed_edge
 import scanner
-from fusion import Ledger, execute, owner, reconcile
+import stage2
+import stage_results
+from urllib.parse import urlsplit
+from fusion import Ledger, WISH, execute, owner, reconcile
 from verification import read_results, ResultError, class_id, matches
 from plan_guard import validate_plan, lab_id
 from runtime_paths import browser_environment, data_dir
@@ -56,7 +63,8 @@ async def local_only(request: web.Request, handler):
     port = request.transport.get_extra_info("sockname")[1]
     host = f"127.0.0.1:{port}"
     origin = request.headers.get("Origin")
-    if request.host != host or (origin and origin != f"http://{host}"):
+    extension_socket = request.path=='/edge' and origin==edge_link.ORIGIN and request.method=='GET'
+    if request.host != host or (origin and origin != f"http://{host}" and not extension_socket):
         raise web.HTTPForbidden()
     if request.method != "GET" and (not origin or request.content_type != "application/json"):
         raise web.HTTPForbidden()
@@ -158,6 +166,24 @@ def catalog_id(cat):
     return owner(json.dumps(cat,ensure_ascii=False,sort_keys=True))[:24]
 
 
+def previous_round(catalog_path, state_path):
+    """v1.5.0 migration: use only a scoped selection from the last complete catalog."""
+    try:
+        cat=load_catalog(catalog_path)
+        if (not cat.get('complete') or cat.get('demo') or not cat.get('student')
+                or not all(isinstance(b,dict) for b in cat.get('batches',[]))):
+            return None
+        scope=scope_of(cat)
+        file=state_path.with_name(state_path.stem+'_'+scope+'.json')
+        saved=json.loads(file.read_text(encoding='utf8'))
+        if not valid_state(saved) or saved.get('scope_id')!=scope:
+            return None
+        matches=[b for b in cat['batches'] if b.get('code')==saved.get('batch')]
+        return managed_edge.round_hint(matches[0]) if len(matches)==1 else None
+    except (ValueError,OSError,TypeError,AttributeError):
+        return None
+
+
 def empty_catalog(*, locked):
     return dict(demo=False, locked=locked, needs_scan=True, courses={}, batches=[],
                 reference=[], scope_id='locked', catalog_id='', complete=False,
@@ -215,7 +241,7 @@ def result_is_identified(cat, row, batch, kind):
                 and course.get('batch_type')==kind
                 and course.get('has_test') in (True,False,'1','0')
                 and (course['has_test'] in (False,'0') or lab_id(course))
-                and matches(row,batch,cid,lab_id(course)))
+                and matches(row,batch,cid,lab_id(course),number=course.get('course_number','')))
 
 
 class AuthManager:
@@ -230,12 +256,20 @@ class AuthManager:
         self.checked=0
         self.launch_message=''
         self.restore='none'
+        self.edge=None
 
     def launch(self):
         self.last_error=''
         self.auth=self.student_data=None
         self.last_verified_at=''
-        self.cdp_port=jnu_auth.open_login_window()
+        try:
+            self.cdp_port=jnu_auth.open_login_window()
+        except RuntimeError as exc:
+            self.opened=False
+            self.cdp_port=None
+            self.restore='unavailable'
+            self.launch_message=self.last_error=str(exc)
+            return False
         self.opened=bool(self.cdp_port)
         self.launch_message=''
         if not self.opened:
@@ -254,7 +288,11 @@ class AuthManager:
         connected=bool(self.auth and self.student_data)
         a=self.auth if connected else None
         st=self.student_data or {}
-        return dict(connected=connected,cdp_open=self.opened,source='cdp' if a else 'none',
+        return dict(connected=connected,cdp_open=self.opened,source=('edge' if self.edge else 'cdp') if a else 'none',
+            everyday_edge=bool(self.edge) and not isinstance(self.edge,managed_edge.ManagedEdge),
+            managed_edge=isinstance(self.edge,managed_edge.ManagedEdge),
+            extension_id=edge_link.EXTENSION_ID if self.edge and not isinstance(self.edge,managed_edge.ManagedEdge) else '',
+            direct_enabled=bool(self.edge) or jnu_auth.direct_enabled(),**campus_direct.status(),
             restore='none' if connected else self.restore,
             student_code=a.student_code if a else '',student_name=a.student_name if a else '',
             campus_name=st.get('campusName',''),campus=a.campus if a else '',
@@ -319,6 +357,8 @@ class AuthManager:
         return self.status_dict()
 
     def revalidate(self):
+        if self.edge:
+            return self.edge.revalidate()
         auth=self.auth
         student=jnu_auth.verify_and_fetch_student(auth) if auth else None
         self.accept_check(auth,student,getattr(auth,'check_failure','unconfirmed'))
@@ -339,17 +379,35 @@ class AuthManager:
                     auth=self.status_dict(),checks=checks)
 
 
-def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None):
+def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None, use_edge=False, use_managed=False):
     app=web.Application(middlewares=[local_only],client_max_size=2**20)
     mgr=manager or AuthManager()
+    if use_managed:
+        if use_edge:
+            raise ValueError('Only one browser mode can be active.')
+        mgr.edge=managed_edge.ManagedEdge(mgr)
+        mgr.edge.round_path=state_path.parent/'last_round.json'
+        mgr.edge.legacy_hint=lambda:previous_round(catalog_path,state_path)
+    elif use_edge:
+        mgr.edge=edge_link.EdgeLink(mgr)
     ledger=Ledger(state_path.parent/'enrollment.sqlite3')
     async def journal_context(_):
         with ledger.active():
             yield
     app.cleanup_ctx.append(journal_context)
+    async def shutdown_direct(_):
+        await asyncio.to_thread(campus_direct.shutdown)
+    app.on_cleanup.append(shutdown_direct)
     busy=asyncio.Lock()
     cached=None
     workbenches=set()
+    edge_timeout=None
+    page_watch=edge_page.PageWatch()
+    async def close_idle_edge():
+        await asyncio.sleep(6)
+        if not workbenches:
+            await page_watch.stop()
+            await mgr.edge.close()
     monitor=None
     login_task=None
 
@@ -363,6 +421,44 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 await task
 
     app.on_shutdown.append(stop_login_retry)
+    if use_edge:
+        async def page_login(request):
+            available()
+            async with busy:
+                if mgr.auth or mgr.opened:
+                    raise web.HTTPConflict(text='已连接学校标签页，请使用当前连接验证。')
+                if request.path == '/api/edge/open':
+                    if not _edge_path():
+                        raise ValueError('未找到 Microsoft Edge，请确认日常 Edge 已安装。')
+                    try:
+                        await asyncio.to_thread(launch,edge_page.HOME)
+                    except OSError:
+                        raise ValueError('无法打开日常 Edge，请检查浏览器。') from None
+                await page_watch.start()
+                return web.json_response(dict(ok=True,auth={**mgr.status_dict(), **page_watch.snapshot()}))
+        app.router.add_post('/api/edge/open',page_login)
+        app.router.add_post('/api/edge/watch',page_login)
+        app.on_shutdown.append(page_watch.stop)
+        async def prepare_edge(_):
+            available()
+            async with busy:
+                try:
+                    ticket=await mgr.edge.prepare()
+                    await page_watch.stop()
+                    return web.json_response(ticket)
+                except RuntimeError:
+                    raise ValueError('无法启动直连，请检查有线或无线网络。') from None
+        async def edge_folder(_):
+            def open_folder():
+                directory=edge_link.extension_dir()
+                with browser_environment():
+                    os.startfile(str(directory))
+            await asyncio.to_thread(open_folder)
+            return web.json_response({'ok':True})
+        app.router.add_post('/api/edge/prepare',prepare_edge)
+        app.router.add_post('/api/edge/folder',edge_folder)
+        app.router.add_get('/edge',mgr.edge.socket)
+        app.on_shutdown.append(mgr.edge.close)
 
     def snapshot():
         # The scanner atomically replaces the file. Parse and hash it when the
@@ -506,7 +602,223 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             monitor=login_network.LoginRetry(mgr.cdp_port)
             login_task=asyncio.create_task(inspect_login(monitor))
 
+    # One auto refresh per verified document. Opening another workbench tab
+    # must not run a second scan, or display the old catalog mid-refresh.
+    auto_lock=asyncio.Lock()
+    auto_finished=None
+    auto_ok=False
+
+    def scan_session():
+        if use_managed and mgr.auth and mgr.student_data and mgr.edge.ws:
+            return (mgr.edge.ws, mgr.auth.student_code, mgr.auth.campus)
+
+    follow=stage2.FollowUp(state_path.parent/'stage2.json',ledger) if use_managed else None
+
+    def stage_context():
+        current=current_snapshot()
+        if not current:
+            return None,None
+        cat=current[0]
+        scope=scope_of(cat)
+        file=state_path.with_name(state_path.stem+'_'+scope+'.json')
+        plan=None
+        if file.is_file():
+            try:
+                saved=json.loads(file.read_text(encoding='utf8'))
+                if valid_state(saved) and saved.get('scope_id')==scope:
+                    plan=saved
+            except (ValueError,OSError,TypeError):
+                pass
+        return cat,plan
+
+    def stage_card():
+        if not follow or not mgr.auth:
+            return None
+        if follow.target(mgr.auth):
+            return follow.status(mgr.auth)
+        try:
+            return follow.status(mgr.auth,*stage_context())
+        except (KeyError,IndexError,TypeError,ValueError):
+            return None
+
+    async def stage_endpoint(request):
+        if request.method=='POST':
+            body=await request.json()
+            if not isinstance(body,dict):
+                raise ValueError('任务格式错误')
+            # Stopping must remain possible during slow reads. The worker rechecks
+            # the revision, the window and the exact login before it can write.
+            if body.get('enabled') is False:
+                await follow.toggle(body,require_auth(),None,None)
+            else:
+                available()
+                async with busy:
+                    if not workbenches:
+                        raise ValueError('请先打开选课工作台')
+                    auth=require_auth()
+                    session=scan_session()
+                    if not session:
+                        raise ValueError('请核对独立浏览器登录')
+                    await follow.toggle(body,auth,*stage_context(),
+                                        valid=lambda:session==scan_session() and bool(workbenches))
+        return web.json_response(dict(ok=True,stage2=stage_card()))
+
+    async def announce_round():
+        nonlocal sync_again
+        sync_again=scan_session()
+        for ws in list(workbenches):
+            if not ws.closed:
+                with contextlib.suppress(ConnectionError,RuntimeError):
+                    await ws.send_json(dict(type='stage2_refresh'))
+
+    async def stage_loop():
+        while True:
+            delay=5
+            try:
+                follow.expire()
+                if follow.enabled and not follow.active():
+                    delay=min(5,max(.1,stage2.OPEN-follow.now()))
+                elif follow.active() and workbenches and not busy.locked():
+                    delay=await stage_cycle()
+                    if delay==0:
+                        # Long-lived tabs can be throttled. Reuse the startup scan lock
+                        # instead of depending on the tab's timer to refresh the catalog.
+                        key=scan_session()
+                        async with auto_lock:
+                            if (key and key==scan_session() and workbenches and follow.active()
+                                    and (key!=auto_finished or not auto_ok)):
+                                await scan_courses({},key)
+                                await announce_round()
+                        delay=3
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                delay=60
+                if follow.enabled:
+                    with contextlib.suppress(OSError,ValueError):
+                        follow.report('pending' if follow.job.get('attempt') else 'blocked',
+                                      '状态暂时无法核实，稍后只读复查。')
+            await asyncio.sleep(delay)
+
+    last_enter=-300
+    sync_again=None
+    last_retry=-300
+    async def stage_cycle():
+        nonlocal last_enter,last_retry
+        edge=mgr.edge
+        async with busy:
+            if not workbenches or not follow.active():
+                return 5
+            if not mgr.auth:
+                if (edge.background and edge.context and not edge.switch_task and edge.phase=='idle'
+                        and edge.page_kind in ('network','503','504') and time.monotonic()-last_enter>=120):
+                    last_enter=time.monotonic()
+                    await edge.open(_edge_path(),reopen=True)
+                    return 5
+                if not edge.switch_task and edge.phase not in ('checking','waiting'):
+                    follow.report('blocked','请核对独立浏览器登录，必要时手动选择第二阶段轮次。')
+                return 5
+            target=follow.target(mgr.auth)
+            if not target:
+                return 30
+            def active_round():
+                b=stage2.phase_batch(mgr.student_data,target,follow.now())
+                if b and edge.page:
+                    actual=managed_edge.verified_round(mgr.student_data,urlsplit(edge.page.url).path)
+                    if actual and actual['code']==b['code']:
+                        return b
+            if not active_round():
+                if time.monotonic()-last_enter>=120:
+                    last_enter=time.monotonic()
+                    if await edge.refresh_stage2_round():
+                        follow.report('checking','正在进入第二阶段轮次，尚未申请。')
+                        return 3
+                follow.report('blocked','未核实开放的第二阶段通选轮次，请在学校窗口核对。')
+                return 15
+            if time.monotonic()-mgr.checked>90:
+                if not await edge.verify() or not follow.target(mgr.auth) or not active_round():
+                    follow.report('blocked','登录或轮次待核对，未提交。')
+                    return 10
+            session=scan_session()
+            if not session:
+                return 10
+            if auto_finished!=session or (not auto_ok and time.monotonic()-last_retry>=120):
+                last_retry=time.monotonic()
+                return 0
+            cat,plan=stage_context()
+            revision=follow.job['revision']
+            def valid():
+                current,stored=stage_context()
+                fields=('fixed','creditLimit','unresolved','missingFixed')
+                return (any(not ws.closed for ws in workbenches) and session==scan_session()
+                        and follow.job['revision']==revision and follow.active()
+                        and current is cat and all((plan or {}).get(k)==(stored or {}).get(k) for k in fields))
+            if not auto_ok or not cat:
+                follow.report('blocked','第二阶段目录未刷新，请在工作台重新读取课程。')
+                return 30
+        delay=await follow.check(mgr.auth,mgr.student_data,cat,plan,valid,lock=busy)
+        if follow.phase=='selected':
+            await announce_round()
+        return delay
+
+    if use_managed:
+        mgr.edge.stage2_active=follow.active
+        app.router.add_get('/api/stage2',stage_endpoint)
+        app.router.add_post('/api/stage2',stage_endpoint)
+        async def start_stage(_):
+            nonlocal stage_task
+            stage_task=asyncio.create_task(stage_loop())
+        async def stop_stage(_):
+            if stage_task:
+                stage_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stage_task
+        stage_task=None
+        app.on_startup.append(start_stage)
+        app.on_shutdown.append(stop_stage)
+        app.on_shutdown.append(mgr.edge.close)
+
+    def managed_status():
+        info=mgr.status_dict()
+        info.update(mgr.edge.status())
+        key=scan_session()
+        info['auto_scan']=bool(info['connected'] and key and (key!=auto_finished or key==sync_again))
+        info['stage2']=stage_card()
+        return info
+
+    async def managed_open(request,*,restore=False):
+        available()
+        async with busy:
+            body=await request.json()
+            manual=isinstance(body,dict) and body.get('manual') is True
+            if restore and not manual and not managed_edge.has_profile():
+                return False
+            show=not restore and manual and body.get('show') is True
+            return await mgr.edge.open(_edge_path(),manual=manual or not restore,reopen=True,show=show)
+
+    if use_managed:
+        async def close_school(_):
+            available()
+            async with busy:
+                await mgr.edge.close()
+                return web.json_response(managed_status())
+        app.router.add_post('/api/auth/close-school',close_school)
+
     async def auth_status(request):
+        if use_managed:
+            info=managed_status()
+            if (request.query.get('window')!='1' and not workbenches and not mgr.edge.has_started
+                    and not info['connected'] and not busy.locked() and managed_edge.has_profile()):
+                info['restore']='available'
+            return web.json_response(info)
+        if use_edge:
+            info=mgr.status_dict()
+            info.update(page_watch.snapshot())
+            if request.query.get('window')=='1' and not info['connected']:
+                info.update(retry='ready' if mgr.opened else 'closed',gateway='')
+                if mgr.edge.retry_at>time.monotonic():
+                    info.update(retry='waiting',gateway='502',seconds=int(mgr.edge.retry_at-time.monotonic())+1)
+            return web.json_response(info)
         if request.query.get('window')=='1':
             if mgr.auth and mgr.student_data:
                 return web.json_response({'connected':True})
@@ -535,11 +847,27 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
         return web.json_response(info)
 
     async def auth_stop_retry(_):
+        if use_managed:
+            available()
+            mgr.edge.stop_retry()
+            return web.json_response(managed_status())
+        if use_edge:
+            available()
+            await page_watch.stop()
+            await mgr.edge.close()
+            return web.json_response(dict(gateway='',retry='stopped',attempts=0,seconds=0))
         await stop_login_retry()
         return web.json_response(monitor.snapshot() if monitor else
                                  dict(gateway='',retry='stopped',attempts=0,seconds=0))
 
     async def auth_restore(request):
+        if use_managed:
+            if not workbenches:
+                raise web.HTTPConflict(text='请先打开工作台再检测登录状态')
+            await managed_open(request,restore=True)
+            return web.json_response(managed_status())
+        if use_edge:
+            return web.json_response(mgr.status_dict())
         if not workbenches:
             raise web.HTTPConflict(text='请先打开工作台再检测登录状态')
         if login_task and not login_task.done():
@@ -558,6 +886,11 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             return web.json_response(mgr.status_dict())
 
     async def auth_launch(request):
+        if use_managed:
+            ok=await managed_open(request)
+            return web.json_response(dict(ok=ok,auth=managed_status(),message='' if ok else mgr.last_error))
+        if use_edge:
+            return web.json_response(dict(ok=False,auth=mgr.status_dict(),message='请使用当前版本的 Edge 工作台连接学校。'))
         available()
         async with busy:
             data=await request.json()
@@ -573,6 +906,12 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
     async def auth_refresh(_):
         available()
         async with busy:
+            if use_managed:
+                await mgr.edge.verify(manual=True)
+                return web.json_response(managed_status())
+            if use_edge:
+                await mgr.edge.verify(manual=True)
+                return web.json_response(mgr.status_dict())
             await stop_login_retry()
             return web.json_response(await asyncio.to_thread(mgr.refresh))
 
@@ -582,12 +921,42 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             return web.json_response(await asyncio.to_thread(mgr.run_diagnostics,catalog_path))
 
     async def cloud_scan(request):
+        nonlocal auto_finished, auto_ok, sync_again
         body=await request.json()
+        if not use_managed or body.get('auto') is not True:
+            return await scan_courses(body)
+        require_auth()
+        key=scan_session()
+        async with auto_lock:
+            if not key or key!=scan_session():
+                raise web.HTTPConflict(text='学校窗口已改变，请重新核验。')
+            if auto_finished==key:
+                if not auto_ok or not require_snapshot()[0].get('complete'):
+                    raise web.HTTPConflict(text='自动更新未完成，请手动重试。')
+                sync_needed=key==sync_again
+                sync_again=None
+                return web.json_response(dict(ok=True,skipped=not sync_needed))
+            auto_ok=False
+            try:
+                result=await scan_courses({},key)
+                auto_ok=True
+                return result
+            finally:
+                auto_finished=key
+
+    async def scan_courses(body, expected=None):
+        nonlocal auto_finished,auto_ok
         available()
         async with busy:
             auth=require_auth()
             if not await asyncio.to_thread(mgr.revalidate):
                 raise web.HTTPUnauthorized(text=mgr.last_error or '请重新检测登录状态')
+            if use_managed:
+                current=require_auth()
+                if ((auth.student_code,auth.campus)!=(current.student_code,current.campus)
+                        or (expected and expected!=scan_session())):
+                    raise web.HTTPConflict(text='账号或校区已变更，请重新核验。')
+                auth=current
             keyword=str(body.get('keyword') or '').strip()
             previous = current_snapshot()
             if previous:
@@ -596,36 +965,69 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 _,ordered=await asyncio.to_thread(scanner.scan_all,'cdp',mgr.cdp_port,
                     bool(body.get('include_qxkc')),keyword,False,
                     session_auth=auth,session_student=mgr.student_data)
+                if expected and expected!=scan_session():
+                    raise ValueError('学校窗口已切换')
                 fresh=read_catalog(catalog_path,require_snapshot())
             except Exception:
                 raise web.HTTPBadGateway(text='目录未能完整同步，请检查登录和批次。未执行选课。') from None
+            if follow and follow.active() and not keyword:
+                auto_finished=scan_session()
+                auto_ok=True
             return web.json_response(dict(ok=True,scanned_count=len(ordered),
                 total_catalog=len(fresh['courses']),updated=fresh['updated'],keyword=keyword))
 
-    async def cloud_selected(_):
+    async def cloud_selected(request):
         available()
         async with busy:
             auth=require_auth()
-            cat,_=require_snapshot()
+            cat,revision=require_snapshot()
+            session=scan_session()
             batches=jnu_auth.get_selectable_batches(mgr.student_data)
             if not batches:
                 raise web.HTTPBadRequest(text='当前没有可核对的批次，保留已有记录')
             items,official,wishes,unresolved=[],[],[],set()
+            target=follow.target(auth) if follow else None
+            second=stage2.phase_batch(mgr.student_data,target,follow.now()) if target else None
             for b in batches:
                 kind=str(b.get('typeCode',''))
-                rows=await asyncio.to_thread(read_results,auth,str(b['code']),kind)
+                if second and b['code']==second['code']:
+                    rows=await asyncio.to_thread(stage_results.read_formal,auth,str(b['code']),target)
+                else:
+                    rows=await asyncio.to_thread(read_results,auth,str(b['code']),kind)
                 for row in rows:
                     cid=class_id(row)
-                    if not result_is_identified(cat,row,str(b['code']),kind):
+                    identified=result_is_identified(cat,row,str(b['code']),kind)
+                    if not identified and second and b['code']==second['code']:
+                        identified=stage2.retained_class(cat,row,b['code'],target)
+                    if not identified:
                         unresolved.add(cid)
                         continue
                     dest=wishes if kind=='01' else official
                     if cid not in dest:
                         dest.append(cid)
-                    items.append(dict(class_id=cid,course_name=row.get('courseName',''),
-                        teacher=row.get('teacherName',''),batch_code=b['code'],batch_type=kind))
+                    item=dict(class_id=cid,course_name=row.get('courseName',''),
+                        teacher=row.get('teacherName',''),batch_code=b['code'],batch_type=kind)
+                    rank=str(row.get('chooseVolunteer',''))
+                    if kind=='01' and rank in ('1','2','3'):
+                        item['wish']=rank
+                    items.append(item)
+            if (session!=scan_session() or auth is not mgr.auth or require_snapshot()[1]!=revision):
+                raise web.HTTPConflict(text='账号或目录已变化，请重新同步')
+            # Only an explicit sync may settle an earlier pending wish. No release
+            # on missing results, no replay, and no change to formal enrolments.
+            who=owner(auth.student_code)
+            if request.method=='POST':
+                for record in ledger.rows(who):
+                    cid=record['cid']
+                    if record['kind']!='01' or cid not in wishes or cid in unresolved:
+                        continue
+                    course=cat['courses'][cid]
+                    if (record['batch']==course['batch_code'] and record['lab']==lab_id(course)
+                            and record['number']==course['course_number']):
+                        ledger.mark(who,record['batch'],cid,'confirmed',WISH)
             return web.json_response(dict(ok=True,class_ids=[x for x in official if x not in unresolved],
                 wish_ids=[x for x in wishes if x not in unresolved],unresolved_ids=sorted(unresolved),
+                pending_items=ledger.describe(who),
                 items=[x for x in items if x['class_id'] not in unresolved]))
 
     def pending_data():
@@ -666,11 +1068,15 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 row=cat['courses'][cid]
                 params=dict(teachingClassId=cid,capacitySuffix='',timestamp=str(int(time.time()*1000)))
                 try:
-                    async with session.get(CAPACITY_URL,params=params,headers=auth.build_headers(row['batch_type']),
-                            timeout=aiohttp.ClientTimeout(total=5),allow_redirects=False) as r:
-                        if r.status!=200:
-                            break
-                        obj=json.loads(await r.text())
+                    if use_edge or use_managed:
+                        obj=await asyncio.to_thread(auth.browser_request,'capacity',params,5)
+                    else:
+                        async with session.get(CAPACITY_URL,params=params,headers=auth.build_headers(row['batch_type']),
+                                timeout=aiohttp.ClientTimeout(total=5),allow_redirects=False) as r:
+                            if r.status!=200:
+                                break
+                            obj=json.loads(await r.text())
+                    if obj is not None:
                         if 'code' in obj and str(obj['code'])!='1':
                             break
                         d=obj.get('data',obj)
@@ -707,6 +1113,10 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             async with busy:
                 if not mgr.auth or not mgr.student_data:
                     raise ValueError('请先本人登录验证')
+                if follow and isinstance(groups,list) and any(
+                        isinstance(cid,str) and follow.protects(mgr.auth,cat['courses'].get(cid,{}))
+                        for group in groups if isinstance(group,list) for cid in group):
+                    raise ValueError('同课已有自动补选任务、待核验记录或已选结果，未重复提交')
                 async def refresh():
                     # Stopping a queue cannot kill a running thread. Hold the shared
                     # session lock until the last verification has finished mutating it.
@@ -728,6 +1138,9 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             await ws.send_json(dict(type='error',message='任务已暂停。请核实待核验记录和当前目录。'))
 
     async def socket_handler(request):
+        nonlocal edge_timeout
+        if (use_edge or use_managed) and edge_timeout and not edge_timeout.done():
+            edge_timeout.cancel()
         ws=web.WebSocketResponse(max_msg_size=256*1024,heartbeat=25)
         await ws.prepare(request)
         workbenches.add(ws)
@@ -760,6 +1173,8 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             workbenches.discard(ws)
             if not workbenches:
                 await stop_login_retry()
+                if use_edge or use_managed:
+                    edge_timeout=asyncio.create_task(close_idle_edge())
             await stop()
         return ws
 
@@ -789,24 +1204,24 @@ def bind(port: int) -> socket.socket:
     raise OSError("No free local port")
 
 
+def _edge_path():
+    return next((file for file in jnu_auth.BROWSER_CANDIDATES
+                 if file.lower().endswith("msedge.exe") and os.path.isfile(file)),None)
+
 def launch(url: str):
-    preferred = None
-    for exe in sorted(browsers(), key=lambda x: x != preferred):
-        try:
-            with browser_environment():
-                subprocess.Popen([
-                    exe, "--app=" + url, "--window-size=1440,900", "--no-first-run",
-                    "--no-default-browser-check", f"--user-data-dir={DATA / '.ui_app_profile'}",
-                ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
-        except OSError:
-            continue
     with browser_environment():
-        webbrowser.open(url)
+        edge=_edge_path()
+        if edge:
+            # Pass the URL only. Let the user's existing Edge instance handle a normal tab.
+            subprocess.Popen([edge,url],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        elif os.name=='nt':
+            os.startfile(url)
+        else:
+            webbrowser.open(url)
 
 
 async def serve(args):
-    runner = web.AppRunner(create_app())
+    runner = web.AppRunner(create_app(use_managed=True))
     await runner.setup()
     sock = bind(args.port)
     await web.SockSite(runner, sock).start()

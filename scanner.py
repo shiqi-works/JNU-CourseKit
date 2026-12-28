@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import requests
 from jnu_auth import BASE_URL, AuthContext, get_selectable_batches
 from plan_guard import lab_id
 from runtime_paths import data_dir
+from verification import browser_transport
 
 BASE_DIR = data_dir(__file__)
 CATALOG_FILE = str(BASE_DIR / "courses_catalog.json")
@@ -64,6 +66,94 @@ def _term(batch):
     return _text(batch.get("term")) or _text(batch.get("termName")) or _text(batch.get("semesterName"))
 
 
+def _standard_batch(batch, student):
+    """All menus in _CATEGORIES query the standard program. FXKC is separate."""
+    b = dict(batch)
+    raw = b.get("isMajor")
+    if raw in (None, ""):
+        raw = student.get("isMajor")
+    major = _text(raw)
+    if raw in (None, ""):
+        major = "1"
+    b["isMajor"] = major
+    return b
+
+
+def _class_flag(raw, tc, nested, batch, reasons):
+    sources = (tc, raw) if nested else (tc,)
+    flags = [_flag(x["canSelect"]) for x in sources if x.get("canSelect") not in (None, "")]
+    if None in flags or len(set(flags)) > 1:
+        reasons.append("教学班可选标记异常或不一致")
+        return None
+    if False in flags:
+        return False
+    if any(_flag(x.get(k)) is True for x in sources for k in ("isChoose", "inQuene")):
+        return False
+    if nested and batch.get("typeCode") == "02" and _flag(raw.get("selected")) is True:
+        return False
+    return True if flags else None
+
+
+def confirm_eligibility(auth, row):
+    """A cached decision cannot authorize an application after a rule change."""
+    request = browser_transport(auth)
+    if not request or row["campus"] != str(auth.campus):
+        return False
+    try:
+        reply = request("canchoose", dict(teachingClassId=row["class_id"],
+                                          electiveBatchCode=row["batch_code"]), 8)
+    except (ValueError, TimeoutError, OSError):
+        return False
+    return (isinstance(reply, dict) and reply.get("code") == "1"
+            and reply.get("canSelect") == "1" and reply.get("isMajor") == row["is_major"]
+            and reply.get("teachingClassType") == row["teaching_class_type"])
+
+
+def _check_missing(auth, courses, cancelled=None):
+    """Read the school's per-student check once per unresolved class.
+    Never infer permission from an open batch, remaining seats or HTTP success.
+    """
+    request = browser_transport(auth)
+    if request is None:
+        return
+    last = 0.0
+    for row in courses.values():
+        if (row["can_select"] != "" or row["review_reasons"] != ["缺少可选标记"]
+                or row["campus"] != str(auth.campus) or row.get("variants")):
+            continue
+        if row["is_conflict"] is True:
+            row.update(can_select="0", review_reasons=[], eligibility_source="conflict")
+            continue
+        if cancelled is not None and cancelled.is_set():
+            raise ValueError("已停止核对")
+        # Serialize and stop on transport failure rather than retrying.
+        wait = last + 0.35 - time.monotonic()
+        if wait > 0:
+            if cancelled is None:
+                time.sleep(wait)
+            elif cancelled.wait(wait):
+                raise ValueError("已停止核对")
+        last = time.monotonic()
+        try:
+            reply = request("canchoose", dict(teachingClassId=row["class_id"],
+                                             electiveBatchCode=row["batch_code"]), 8)
+        except (ValueError, TimeoutError, OSError):
+            break
+        if not isinstance(reply, dict) or reply.get("code") != "1":
+            break
+        verdict = reply.get("canSelect")
+        kind = reply.get("teachingClassType")
+        menus = [row["teaching_class_type"], *row.get("also_listed", [])]
+        if (verdict not in ("0", "1") or reply.get("isMajor") != row["is_major"]
+                or kind not in menus):
+            continue
+        if kind != row["teaching_class_type"]:
+            # Use the menu confirmed by the school for identical cross-listings.
+            row["also_listed"] = sorted(set(menus) - {kind})
+            row["teaching_class_type"] = kind
+        row.update(can_select=verdict, review_reasons=[], eligibility_source="canchoose")
+
+
 def _flatten_course_item(raw_item, batch, teaching_class_type):
     if not isinstance(raw_item, dict):
         raise ValueError("课程条目格式异常，已保留原目录")
@@ -93,6 +183,8 @@ def _flatten_course_item(raw_item, batch, teaching_class_type):
             reasons.append("课型与查询不一致")
         if field("isMajor") and _text(batch.get("isMajor")) not in ("", field("isMajor")):
             reasons.append("主辅修标记与批次不一致")
+        if nested and _text(tc.get("isMajor")) and _text(raw_item.get("isMajor")) not in ("", field("isMajor")):
+            reasons.append("主辅修标记与课程不一致")
         term = _term(tc) or _term(raw_item) or _term(batch)
         if _term(batch) and term != _term(batch):
             reasons.append("所属学期与批次不一致")
@@ -120,7 +212,7 @@ def _flatten_course_item(raw_item, batch, teaching_class_type):
             if has_test is False:
                 reasons.append("实验课标记与班号矛盾")
             has_test = True
-        allowed = _flag(tc.get("canSelect", raw_item.get("canSelect")))
+        allowed = _class_flag(raw_item, tc, nested, batch, reasons)
         campus = field("campus") or field("campusCode") or _text(batch.get("campus") or batch.get("campusCode"))
         if field("campusCode") not in ("",campus):
             reasons.append("校区编号不一致")
@@ -154,9 +246,17 @@ def _flatten_course_item(raw_item, batch, teaching_class_type):
     return rows
 
 
-def fetch_category(session: requests.Session, auth: AuthContext, batch, endpoint, teaching_class_type,
+def _scan_session(auth):
+    return nullcontext() if browser_transport(auth) is not None else requests.Session()
+
+
+def fetch_category(session: requests.Session | None, auth: AuthContext, batch, endpoint, teaching_class_type,
                    query_content="", campus_filter=None, page_size=100, max_pages=50, *, cancelled=None):
     """任何缺页或不可识别响应都中止扫描，totalCount 按展开前的课程条目统计。"""
+    request = browser_transport(auth)
+    if request is not None and (teaching_class_type not in _CATEGORIES or
+                                endpoint != _CATEGORIES[teaching_class_type][1]):
+        raise ValueError("课程查询接口与课型不匹配")
     data = dict(studentCode=auth.student_code, campus=auth.campus if campus_filter is None else campus_filter,
                 electiveBatchCode=batch["code"], teachingClassType=teaching_class_type,
                 checkConflict="2", checkCapacity="2", queryContent=query_content)
@@ -168,14 +268,17 @@ def fetch_category(session: requests.Session, auth: AuthContext, batch, endpoint
         if cancelled is not None and cancelled.is_set():
             raise ValueError("已停止核对")
         qs = dict(data=data, pageSize=str(page_size), pageNumber=str(page), order="")
+        payload = {"querySetting": json.dumps(qs, separators=(",", ":"))}
         try:
-            resp = session.post(f"{BASE_URL}/elective/{endpoint}",
-                                data={"querySetting": json.dumps(qs, separators=(",", ":"))},
-                                timeout=15, allow_redirects=False)
-            if resp.status_code != 200:
-                raise ValueError()
-            body = resp.json()
-        except (requests.RequestException, ValueError):
+            if request is not None:
+                body = request(endpoint, payload, 15)
+            else:
+                resp = session.post(f"{BASE_URL}/elective/{endpoint}", data=payload,
+                                    timeout=15, allow_redirects=False)
+                if resp.status_code != 200:
+                    raise ValueError()
+                body = resp.json()
+        except Exception:
             raise ValueError(f"{teaching_class_type} 第 {page + 1} 页读取失败，已保留原目录") from None
         if not isinstance(body, dict) or str(body.get("code")) != "1":
             raise ValueError("课程查询未成功，请核对登录状态，已保留原目录")
@@ -215,20 +318,20 @@ def refresh_targets(auth, student, targets, cancelled):
 
     batches = get_selectable_batches(student)
     found = {}
-    with requests.Session() as session:
+    with _scan_session(auth) as session:
         for (code, kind, query), expected in queries.items():
             matches = [b for b in batches if _text(b.get("code")) == code]
             if len(matches) != 1 or kind not in _CATEGORIES:
                 raise ValueError("开选后批次或课型无法核实，未提交")
             show, endpoint = _CATEGORIES[kind]
-            b = dict(matches[0])
+            b = _standard_batch(matches[0], student)
             if _flag(b.get(show)) is not True:
                 raise ValueError("开选后课型已不可查询，未提交")
-            b["isMajor"] = _text(b.get("isMajor")) or _text(student.get("isMajor"))
             b["term"] = _term(b) or _term(student)
             b["campus"] = _text(b.get("campus") or b.get("campusCode")) or auth.campus
-            session.headers.clear()
-            session.headers.update(auth.build_headers(b["typeCode"]))
+            if session is not None:
+                session.headers.clear()
+                session.headers.update(auth.build_headers(b["typeCode"]))
             rows = fetch_category(session, auth, b, endpoint, kind, query, cancelled=cancelled)
             for row in rows:
                 cid = row["class_id"]
@@ -238,6 +341,7 @@ def refresh_targets(auth, student, targets, cancelled):
                     found[cid] = row
     if found.keys() != targets.keys():
         raise ValueError("开选后未能查全已确认的主备班，未提交，请更新目录")
+    _check_missing(auth, found, cancelled)
     return found
 
 
@@ -317,11 +421,11 @@ def scan_all(source="auto", cdp_port=9222, include_qxkc=False, keyword="", all_c
     if not batches:
         raise ValueError("没有可选批次，已保留原目录")
     metadata, ordered, codes = [], [], set()
-    with requests.Session() as session:
+    with _scan_session(auth) as session:
         for raw in batches:
             b = dict(raw)
             b["code"], b["typeCode"] = _text(b.get("code")), _text(b.get("typeCode"))
-            b["isMajor"] = _text(b.get("isMajor")) or _text(student.get("isMajor"))
+            b = _standard_batch(b, student)
             if not all_campus and not _text(b.get("campus") or b.get("campusCode")):
                 b["campus"] = auth.campus
             b["term"] = _term(b) or _term(student)
@@ -332,8 +436,9 @@ def scan_all(source="auto", cdp_port=9222, include_qxkc=False, keyword="", all_c
                                  type_name=_text(b.get("typeName")), begin_time=b.get("beginTime") or "",
                                  end_time=b.get("endTime") or "", term=_term(b), is_major=b["isMajor"],
                                  campus=_text(b.get("campus") or b.get("campusCode"))))
-            session.headers.clear()
-            session.headers.update(auth.build_headers(b["typeCode"]))
+            if session is not None:
+                session.headers.clear()
+                session.headers.update(auth.build_headers(b["typeCode"]))
             tasks = ["FANKC", "XGXK"]
             if not keyword:
                 tasks.extend(["TJKC", "TYKC"])
@@ -349,6 +454,7 @@ def scan_all(source="auto", cdp_port=9222, include_qxkc=False, keyword="", all_c
     if not ordered:
         raise ValueError("当前筛选范围没有教学班，已保留原目录")
     catalog = _index(ordered)
+    _check_missing(auth, catalog)
     payload = dict(updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                    student=dict(code=auth.student_code, campus=auth.campus,
                                 campus_name=_text(student.get("campusName"))),

@@ -284,12 +284,41 @@ export function diagList(diag) {
   }).join('')}</div>`
 }
 
-function resultPanel({s,by,data,pending}) {
+export function stage2Panel(target,brief=false) {
+  if(!target)return ''
+  const {phase,enabled,detail,checked_at,course_name,teacher,course_number,class_id,opens_at,ends_at}=target
+  const status={off:'未启用',waiting:'等待开放',checking:'核对筛选结果',watching:'等待余量',
+    selected:'已选中',pending:'待核验',blocked:'等待核对',expired:'已截止',stopped:'已停用'}
+  const label=target.stale?'状态待刷新':status[phase]||'状态待核对'
+  const tone=['blocked','pending'].includes(phase)?4:phase==='selected'?0:enabled?2:5
+  if(brief)return `<div class="flow">
+    <strong>第二阶段自动补选</strong>${chip(e(label),tone)}
+    ${btn('nav','查看任务',2,'tiny outline')}</div>
+    <small>${e(course_name)} · ${e(class_id)}</small>`
+  const action=enabled?btn('stage2Stop','停用自动补选',class_id,'outline'):
+    target.can_enable?btn('stage2Start','启用自动补选',class_id,'primary'):''
+  return `<div class="row"><div class="grow">
+    <div class="flow"><h3>第二阶段自动补选</h3>${chip(e(label),tone)}
+      <strong>${e(course_name)}</strong><span>${e(teacher)}</span>
+      <small>课程号 ${e(course_number)} · 班号 ${e(class_id)}</small></div>
+    <div class="flow"><span role="status">${e(detail)}</span>
+      ${checked_at?`<small>上次核对 ${e(checked_at)}</small>`:''}</div>
+    <small>${e(opens_at)} 至 ${e(ends_at)}（北京时间） · 仅此班 · 请保持工作台打开和网络连接</small>
+    <small>确认落选后每 1 秒检查原班余量。发现空位后复核课表和资格，已选同课就停止。</small>
+  </div>${action}</div>`
+}
+
+function stage2Card(target,brief=false) {
+  return target?`<section id="stage2Card" class="${brief?'':'panel'}">${stage2Panel(target,brief)}</section>`:''
+}
+
+function resultPanel({s,by,data,pending,stage2}) {
   const label=id=>e(`${by[id]?.name||'教学班'} · ${id}`)
   if(data.demo)return `<section class="panel stack verify"><h2>离线示例</h2>
     <p>彩排只读取示例余量，不提交申请。请按所属校区开放时间登录，并更新目录以切换到正式课程。</p>
     <div class="flow">${btn('connection','本人登录','','tone0')}${btn('openCloudScan','更新教务目录','','primary')}</div></section>`
   return `<section class="panel stack verify">
+    ${stage2Card(stage2,true)}
     <div class="row"><h2>待核验 · ${pending.items.length}</h2><div class="grow"></div>
     ${btn('reconcile',pending.busy?'复查中…':'只读复查','','primary')}</div>
     ${pending.error?`<small class="bad">${e(pending.error)}</small>`:''}
@@ -343,25 +372,28 @@ export function command(ctx) {
     <tbody>${rows.map((g,i)=>{
       const step=run.steps[g[0]],c=by[step?.cid||g[0]]
       if(!c)return ''
-      const stTone=!step?2:step.phase==='已核实选中'?0:['已拒绝','待核验','模拟未中'].includes(step.phase)?4:1
-      return `<tr><td>${i+1}</td><td>${e(c.name)}<small>${e(c.teacher)}${c.batch_type==='01'?` · 志愿 ${e(s.wishes[c.id]||1)}`:''}</small></td>
-      <td>${e(c.id)}</td><td>${e(c.teaching_class_type||c.type)}</td><td title="${e(step?.detail||'')}">${chip(step?`P${e(step.rank||1)} ${e(step.phase)}`:'待处理',stTone)}</td><td>${step?.ms!=null?e(step.ms)+'ms':'-'}</td></tr>`
+      const registered=c.batch_type==='01'&&s.registered.includes(c.id)
+      const rank=(registered&&s.registeredRanks?.[c.id])||s.wishes[c.id]||1
+      const stTone=!step?(registered?1:2):step.phase==='已核实选中'?0:['已拒绝','待核验','模拟未中'].includes(step.phase)?4:1
+      return `<tr><td>${i+1}</td><td>${e(c.name)}<small>${e(c.teacher)}${c.batch_type==='01'?` · 志愿 ${e(rank)}`:''}</small></td>
+      <td>${e(c.id)}</td><td>${e(c.teaching_class_type||c.type)}</td><td title="${e(step?.detail||'')}">${chip(step?`P${e(step.rank||1)} ${e(step.phase)}`:registered?'志愿已登记':'待处理',stTone)}</td><td>${step?.ms!=null?e(step.ms)+'ms':'-'}</td></tr>`
     }).join('')}</tbody></table>${rows.length?'':'<p class="empty">先在排课页添加课程和备选班。</p>'}</section>
     <div class="stack"><section class="panel stack grow"><h2>执行记录</h2><div class="log grow scroll">${run.log.map(l=>`<div>${e(l)}</div>`).join('')||'彩排只使用本地目录，不会提交申请。'}</div></section>
     ${resultPanel(ctx)}</div></div></div>`
 }
 
-export function radar({s,by,watch,auth,data}) {
+export function radar({s,by,watch,auth,data,stage2}) {
   const connected=auth.connected&&!data.demo
   const liveLabel=connected?'教务余量提醒':'本地目录提醒'
   return `<div class="page stack pageEnter"><section class="panel flow"><h3><i class="status ${connected?'':'warn'}"></i>${liveLabel} · ${watch.on?'巡航中':'已暂停'}</h3>
     <span>探测 ${watch.count} 次</span><div class="grow"></div>
     ${select('interval',[30,60,120,300].map(v=>[v,v+' 秒']),s.interval)}
     ${check('notify','桌面通知',s.notify)}${check('sound','提示音',s.sound)}
-    <small>仅提醒，提交需本人确认</small>
+    <small>${stage2?'普通巡航仅提醒，提交需本人确认':'仅提醒，提交需本人确认'}</small>
     ${btn('probeRadar',icon('refresh-cw')+'立即探测','','tone0')}
     ${btn('watch',icon(watch.on?'pause':'play')+(watch.on?'暂停巡航':'开始巡航'),'','primary')}
     ${btn('addWatch',icon('plus')+'添加蹲守课','','tone5')}</section>
+    ${stage2Card(stage2)}
     <div class="cols grow"><section class="panel stack"><h2>蹲守目标列表 (${s.radar.length} 门)</h2>
     <small>最近更新 ${e(watch.updated)} · ${connected?'只读查询教务余量':'当前为本地目录快照'}</small>
     ${watch.error?`<div class="unresolved bad" role="alert">${e(watch.error)}</div>`:''}
@@ -387,15 +419,17 @@ export function settings({s,data,offset,all,auth}) {
   const icons=['panel-top','zap','shield-check','palette']
   const head=i=>`<h2><span class="stamp tone${i}">${icon(icons[i])}</span>${labels[i]}</h2>`
   const segments=(key,text)=>`<div class="tabs">${text.map((v,i)=>btn('set',v,key+':'+i,s[key]===i?'selected':'')).join('')}</div>`
-  const authSummary=a.connected?e(`已验证 · ${a.student_name||a.student_code}`):'请在独立浏览器中本人登录'
+  const managed=a.managed_edge===true
+  const authSummary=a.connected?e(`已验证 · ${a.student_name||a.student_code}`):
+    managed?'请在独立 Edge 中登录':'请在学校标签页登录'
   return `<div class="page settings pageEnter">
     <div class="tiles scroll">
     <section class="panel stack">${head(0)}
       <label>认证状态 ${chip(authSummary,a.connected?0:a.cdp_open?1:4)}</label>
       <small>本地目录 ${all.length} 个教学班 · ${e(data.updated)} · ${e(data.campus)}</small>
-      <p>按校区开放时间登录，手动完成身份验证。进入选课页后验证会话，再更新本学期课程。</p>
+      <p>${managed?'独立 Edge 默认在后台运行。需要重新登录时，学校窗口会自动打开。要手动选择轮次，请打开学校窗口。核验完成后会自动回到后台。':'按校区开放时间登录，手动完成身份验证。进入选课页后验证会话，再更新本学期课程。'}</p>
       <div class="flow">
-        ${btn('launchCdp',icon('globe')+'打开登录浏览器','','primary')}
+        ${btn('launchCdp',icon('globe')+(managed?'打开学校窗口':'打开登录浏览器'),'','primary')}
         ${btn('refreshCdp',icon('key-round')+'验证本人会话','','tone0')}
         ${btn('openCloudScan',icon('cloud-download')+'更新教务目录','','tone1')}
         ${btn('tour','看排课图解','','tone5')}

@@ -7,7 +7,7 @@ import json
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -16,7 +16,7 @@ import aiohttp
 import jnu_auth
 import scanner
 from plan_guard import lab_id, validate_plan
-from verification import read_results, matches, ResultError
+from verification import browser_transport, read_results, matches, ResultError
 
 PENDING = '待核验'
 SELECTED = '已核实选中'
@@ -170,7 +170,7 @@ async def reconcile(auth, ledger, reader=None):
                 cache[key]=None
                 errors.append('未能取得完整结果，请重新验证登录后复查')
         rows=cache[key]
-        hit = rows is not None and any(matches(x,key[0],r['cid'],r['lab']) for x in rows)
+        hit = rows is not None and any(matches(x,key[0],r['cid'],r['lab'],number=r['number']) for x in rows)
         if hit:
             (wishes if r['kind']=='01' else official).append(r['cid'])
             ledger.mark(who,key[0],r['cid'],'confirmed',WISH if r['kind']=='01' else SELECTED)
@@ -181,7 +181,7 @@ async def reconcile(auth, ledger, reader=None):
             mismatch = any(str(x.get('teachingClassID') or x.get('teachingClassId') or x.get('class_id'))==r['cid']
                            for x in rows)
             ledger.mark(who,key[0],r['cid'],'pending',
-                        '实验班与结果不符，请到官网核对' if mismatch else '当前结果未见目标班，请稍后复查',
+                        '课程号或实验班与结果不符，请到官网核对' if mismatch else '当前结果未见目标班，请稍后复查',
                         0 if mismatch else time.time())
     return dict(items=ledger.describe(who),verified=official,wishes=wishes,error='；'.join(set(errors)))
 
@@ -230,6 +230,15 @@ async def send_one(session, auth, course, wish):
     if lab_id(course):
         form['testTeachingClassID']=lab_id(course)
     async def post(name, data):
+        if request is not None:
+            try:
+                body=await asyncio.to_thread(request, name+'.do', data, 6)
+            except Exception:
+                # A disconnected tab may have already submitted. Never replay.
+                return '', ''
+            if not isinstance(body, dict) or body.get('loginURL'):
+                return '', ''
+            return str(body.get('code','')),str(body.get('msg',''))
         async with session.post(f'{jnu_auth.BASE_URL}/elective/{name}.do', data=data,
                                 headers=auth.build_headers(kind),allow_redirects=False,
                                 timeout=aiohttp.ClientTimeout(total=6)) as response:
@@ -238,6 +247,7 @@ async def send_one(session, auth, course, wish):
             body=json.loads(await response.text())
             return str(body.get('code','')),str(body.get('msg',''))
     try:
+        request=browser_transport(auth)
         code, msg=await post('volunteer',{'addParam':json.dumps({'data':form},separators=(',',':'))})
         if code != '1':
             return verdict(code,msg)
@@ -349,7 +359,8 @@ async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, r
                            detail=detail,live=True,attempts=int(cid in submitted),
                            ms=round((time.monotonic()-began)*1000)))
     stop=False
-    async with aiohttp.ClientSession() as session:
+    transport = nullcontext() if browser_transport(auth) is not None else aiohttp.ClientSession()
+    async with transport as session:
         for g in groups:
             if stop:
                 break
@@ -359,6 +370,12 @@ async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, r
                     await step(g,cid,rank,'未提交','该批次未开放或已截止，请分批安排')
                     break
                 c=courses[cid]
+                if c.get('eligibility_source')=='canchoose' and not deferred:
+                    allowed=await asyncio.to_thread(scanner.confirm_eligibility,auth,c)
+                    if not allowed or not begin<=now()<end:
+                        await step(g,cid,rank,'未提交','官网资格复核未通过或轮次已结束，请更新目录后核对')
+                        stop=True
+                        break
                 if getattr(ws,'closed',False) is True:
                     raise asyncio.CancelledError
                 ledger.reserve(who,c)

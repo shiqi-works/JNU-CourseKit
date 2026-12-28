@@ -125,6 +125,46 @@ class LoginWindowTests(TestCase):
         self.assertEqual(self.sleep.call_count, 2)
         self.assertEqual(self.get.call_count, 1)
 
+    def test_packaged_direct_login_reuses_only_matching_browser_and_route(self):
+        pac = "http://127.0.0.1:49921/test/jnu.pac"
+        self.enterContext(patch.object(auth, "direct_enabled", return_value=True))
+        route = self.enterContext(patch.object(auth.campus_direct, "ensure_started", return_value=pac))
+        self.sleep.side_effect = lambda _: self.write_marker()
+        self.assertEqual(auth.open_login_window(), 40123)
+        args = self.launch.call_args.args[0]
+        self.assertIn("--proxy-pac-url="+pac, args)
+        self.assertIn("--user-data-dir="+str(self.profile), args)
+        self.assertEqual(args[-1], auth.JWXK_HOME)
+        with patch.object(auth, "school_window_state", return_value="present"):
+            self.assertEqual(auth.open_login_window(), 40123)
+            route.return_value = pac + ".new"
+            with self.assertRaisesRegex(RuntimeError, "旧学校窗口"):
+                auth.open_login_window()
+        self.launch.assert_called_once()
+
+    def test_old_browser_cannot_silently_bypass_direct_login(self):
+        self.write_marker()
+        self.enterContext(patch.object(auth, "direct_enabled", return_value=True))
+        self.enterContext(patch.object(auth.campus_direct, "ensure_started", return_value="http://127.0.0.1:44123/test"))
+        with self.assertRaisesRegex(RuntimeError, "旧学校窗口"):
+            auth.open_login_window()
+        self.launch.assert_not_called()
+
+    def test_validation_uses_loopback_and_requires_matching_account(self):
+        student = auth.AuthContext("fake", "fake", student_code="S1")
+        proxy = "http://127.0.0.1:49921"
+        self.enterContext(patch.object(auth.campus_direct, "proxy_for", return_value=proxy))
+        get = self.enterContext(patch.object(auth.requests, "get"))
+        get.return_value.status_code = 200
+        get.return_value.text = "{}"
+        get.return_value.json.return_value = {"code": 1, "data": {"code": "S2", "campus": "1"}}
+        self.assertIsNone(auth.verify_and_fetch_student(student))
+        self.assertEqual(get.call_args.kwargs["proxies"], {"https": proxy})
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        self.assertTrue(get.call_args.kwargs.get("verify", True))
+        get.return_value.json.return_value["data"]["code"] = "S1"
+        self.assertTrue(auth.verify_and_fetch_student(student))
+
     def test_no_marker_and_launch_failure_do_not_fall_back_to_default_port(self):
         self.assertIsNone(auth.open_login_window())
         self.launch.assert_called_once()

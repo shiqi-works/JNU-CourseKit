@@ -130,6 +130,19 @@ class Flow(AioHTTPTestCase):
         self.assertEqual(data["unresolved_ids"],["005"])
         self.sender.assert_not_awaited()
 
+    async def test_old_wish_stays_pending_for_mismatched_number_or_lab(self):
+        who=fusion.owner(self.mgr.auth.student_code)
+        ledger=fusion.Ledger(self.root/'enrollment.sqlite3')
+        ledger.reserve(who,self.cat['courses']['004'])
+        for row in [dict(result("004","V"),courseNumber="OTHER"),result("004","V","L2")]:
+            self.sync.side_effect=lambda _,b,k: [row] if b=="V" else []
+            res=await self.client.post("/api/cloud/selected",json={},headers=self.headers())
+            data=await res.json()
+            self.assertEqual(data["wish_ids"],[])
+            self.assertEqual(data["unresolved_ids"],["004"])
+            self.assertEqual([r["cid"] for r in ledger.rows(who)],["004"])
+        self.sender.assert_not_awaited()
+
     async def test_missing_class_backs_up_plan(self):
         data=dict(version=1,active=0,scope_id=wb.scope_of(self.cat),plans=[dict(name="old",groups=[["001"]])])
         res=await self.client.put("/api/state",json=data,headers=self.headers())

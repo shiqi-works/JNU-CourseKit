@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from inspect import getattr_static
 import time
 
 import requests
@@ -15,7 +16,19 @@ class ResultError(Exception):
 
 _PAGE_SIZE = 50
 _MAX_PAGES = 100
-_ENDPOINTS = {"01": "volunteerResult.do", "02": "courseResult.do"}
+_PUBLIC = "publicCourseResult.do"
+_ENDPOINTS = {"01": ("volunteerResult.do", _PUBLIC), "02": ("courseResult.do",)}
+
+
+def browser_transport(auth):
+    """Only use an explicitly bound bridge, never a dynamically fabricated attribute."""
+    if getattr_static(auth, "browser_request", None) is not None:
+        request = getattr(auth, "browser_request", None)
+        if callable(request):
+            return request
+    if getattr(auth, "source", None) == "edge":
+        raise ValueError("学校标签页已断开，请重新验证")
+    return None
 
 
 def _text(value) -> str:
@@ -51,25 +64,19 @@ def _batch(row) -> str:
     return _field(row, "electiveBatchCode", "batchCode", "batch_code")
 
 
-def matches(row, batch_code: str, cid: str, lab: str = "") -> bool:
+def matches(row, batch_code: str, cid: str, lab: str = "", *, number: str = "") -> bool:
     """仅用于已按批次查询的结果。未指定实验班时也必须严格匹配空值。"""
     try:
         batch, target = _text(batch_code), _text(cid)
         return bool(batch and target and _batch(row) in ("", batch)
+                    and (not number or _field(row, "courseNumber", "course_number") in ("", _text(number)))
                     and class_id(row) == target and lab_id(row) == _text(lab))
     except ResultError:
         return False
 
 
-def _get_page(auth, batch: str, kind: str, page: int) -> dict:
-    url = f"{jnu_auth.BASE_URL}/elective/{_ENDPOINTS[kind]}"
-    params = {
-        "studentCode": auth.student_code,
-        "electiveBatchCode": batch,
-        "pageNumber": str(page),
-        "pageSize": str(_PAGE_SIZE),
-        "timestamp": int(time.time() * 1000),
-    }
+def _read_http(auth, kind, endpoint, params):
+    url = f"{jnu_auth.BASE_URL}/elective/{endpoint}"
     try:
         response = requests.get(url, params=params, headers=auth.build_headers(kind),
                                 timeout=(3.05, 6), allow_redirects=False)
@@ -83,9 +90,29 @@ def _get_page(auth, batch: str, kind: str, page: int) -> dict:
     if response.status_code != 200:
         raise ResultError("选课结果查询失败，未取得完整课表。")
     try:
-        body = response.json()
+        return response.json()
     except (ValueError, requests.RequestException):
         raise ResultError("选课结果格式异常，请核对登录状态。") from None
+
+
+def _get_page(auth, batch: str, kind: str, endpoint: str, page: int) -> dict:
+    params = {
+        "studentCode": auth.student_code,
+        "electiveBatchCode": batch,
+        "pageNumber": str(page),
+        "pageSize": str(_PAGE_SIZE),
+        "timestamp": int(time.time() * 1000),
+    }
+    try:
+        request = browser_transport(auth)
+        body = (request(endpoint, params, 9) if request is not None
+                else _read_http(auth, kind, endpoint, params))
+    except ResultError:
+        raise
+    except TimeoutError:
+        raise ResultError("查询选课结果超时，请稍后核验。") from None
+    except Exception:
+        raise ResultError("无法通过学校标签页读取结果，请重新验证。") from None
     if not isinstance(body, dict):
         raise ResultError("选课结果格式异常，无法核验。")
     if body.get("loginURL") or str(body.get("code")) in ("302", "401", "403"):
@@ -110,20 +137,14 @@ def _number(containers, *keys):
     return next(iter(values), None)
 
 
-def read_results(auth, batch_code: str, batch_type: str = "02") -> list[dict]:
-    """完整读取一个批次的原始行。失败时不返回空列表或部分结果。"""
-    batch = _text(batch_code)
-    if not batch or not isinstance(batch_type, str) or batch_type not in _ENDPOINTS:
-        raise ResultError("选课批次或类型不明确，请重新核对。")
-    if not _text(getattr(auth, "student_code", None)):
-        raise ResultError("缺少登录信息，请本人重新登录后核验。")
-
+def _read_source(auth, batch, kind, endpoint):
+    """各列表独立校验分页。正式课列表可能夹带其他轮次的通选志愿。"""
     rows = []
     seen = set()
     total = size = pages = None
     expected_next = False
     for page in range(_MAX_PAGES):
-        body = _get_page(auth, batch, batch_type, page)
+        body = _get_page(auth, batch, kind, endpoint, page)
         data = body.get("data")
         root = data if isinstance(data, dict) and "dataList" not in body else body
         items = root.get("dataList", root.get("data"))
@@ -157,7 +178,12 @@ def read_results(auth, batch_code: str, batch_type: str = "02") -> list[dict]:
             cid, lab = class_id(row), lab_id(row)
             if not cid:
                 raise ResultError("选课结果缺少教学班号，请人工核对。")
-            if _batch(row) not in ("", batch):
+            if _text(row.get("studentCode")) not in ("", _text(auth.student_code)):
+                raise ResultError("结果账号与当前登录不符，请重新核验。")
+            campus = _text(row.get("campus"))
+            if campus and campus != _text(getattr(auth, "campus", None)):
+                raise ResultError("结果校区与当前登录不符，请重新核验。")
+            if kind == "01" and _batch(row) not in ("", batch):
                 raise ResultError("选课结果与所查批次不符，请重新核验。")
             if (cid, lab) in seen:
                 raise ResultError("选课结果有重复页或重复教学班，请重新核验。")
@@ -185,3 +211,44 @@ def read_results(auth, batch_code: str, batch_type: str = "02") -> list[dict]:
             return rows
         expected_next = True in more
     raise ResultError("选课结果超出分页上限，无法确认完整性。")
+
+
+def _public_key(row):
+    """仅认本人、校区、批次及顺位明确的通选志愿，不能凭异批次就丢弃。"""
+    rank = _text(row.get("chooseVolunteer"))
+    number = _field(row, "courseNumber", "course_number")
+    if (row.get("teachingClassType") != "XGXK" or rank not in ("1", "2", "3")
+            or not number or not _batch(row) or not _text(row.get("studentCode"))
+            or not _text(row.get("campus"))):
+        return None
+    return _batch(row), class_id(row), lab_id(row), number, rank
+
+
+def read_results(auth, batch_code: str, batch_type: str = "02") -> list[dict]:
+    """完整读取一个批次的原始行。失败时不返回空列表或部分结果。"""
+    batch = _text(batch_code)
+    if not batch or not isinstance(batch_type, str) or batch_type not in _ENDPOINTS:
+        raise ResultError("选课批次或类型不明确，请重新核对。")
+    if not _text(getattr(auth, "student_code", None)):
+        raise ResultError("缺少登录信息，请本人重新登录后核验。")
+
+    rows, seen, public = [], set(), {}
+    for endpoint in _ENDPOINTS[batch_type]:
+        for row in _read_source(auth, batch, batch_type, endpoint):
+            source = _batch(row)
+            if source and source != batch:
+                # courseResult 也会返回通选预选记录。只有公选课表能证实的才排除。
+                key = _public_key(row)
+                if batch_type != "02" or key is None:
+                    raise ResultError("选课结果与所查批次不符，请重新核验。")
+                if source not in public:
+                    public[source] = {_public_key(r) for r in _read_source(auth, source, "01", _PUBLIC)}
+                if key not in public[source]:
+                    raise ResultError("跨轮次记录与公选课志愿不符，请重新核验。")
+                continue
+            identity = class_id(row), lab_id(row)
+            if identity in seen:
+                raise ResultError("方案志愿与公选课志愿重复，请重新核验。")
+            seen.add(identity)
+            rows.append(row)
+    return rows

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+import campus_direct
 
 from login_network import is_school_page
 from runtime_paths import browser_environment, data_dir
@@ -195,7 +198,26 @@ def is_cdp_available(port: int = DEFAULT_CDP_PORT) -> bool:
     return cdp_base_url(port) is not None
 
 
-def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[int]:
+def direct_enabled() -> bool:
+    return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+
+
+def _route_stamp(profile: Path, pac: str) -> str:
+    # Tie the launch options to this exact browser instance, even after EXE restart.
+    with (profile / "DevToolsActivePort").open("rb") as marker:
+        return hashlib.sha256(marker.read(512) + pac.encode("ascii")).hexdigest()
+
+
+def _matches_route(profile: Path, pac: str) -> bool:
+    stamp = profile / ".coursekit_direct"
+    try:
+        return (not _linked(stamp) and stamp.stat().st_size == 64
+                and stamp.read_text("ascii") == _route_stamp(profile, pac))
+    except (OSError, ValueError):
+        return False
+
+
+def _start_browser(exe: str, port: int, profile_dir: str, url: str, pac: str = "") -> Optional[int]:
     os.makedirs(profile_dir, exist_ok=True)
     args = [
         exe,
@@ -203,6 +225,7 @@ def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
+        *(["--disable-background-mode", "--proxy-pac-url=" + pac] if pac else []),
         url,
     ]
     with browser_environment():
@@ -212,6 +235,14 @@ def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[
         if port == 0:
             active = existing_login_port()
             if active:
+                if pac:
+                    profile = Path(profile_dir)
+                    stamp = profile / ".coursekit_direct"
+                    try:
+                        if not _linked(stamp):
+                            stamp.write_text(_route_stamp(profile, pac), encoding="ascii")
+                    except OSError:
+                        pass  # A future launch must recheck rather than assume direct mode.
                 return active
         elif is_cdp_available(port):
             return port
@@ -220,8 +251,11 @@ def _start_browser(exe: str, port: int, profile_dir: str, url: str) -> Optional[
 
 def open_login_window() -> Optional[int]:
     """Reuse an existing school page or open the official entry exactly once."""
+    pac = campus_direct.ensure_started() if direct_enabled() else ""
     active = existing_login_port()
     if active:
+        if pac and not _matches_route(login_profile(), pac):
+            raise RuntimeError("旧学校窗口尚未开启直连。请关闭旧助手打开的学校窗口，再点「重新检测」。")
         state = school_window_state(active)
         if state == "missing":
             # A redirect or the first window may still be initializing.
@@ -237,7 +271,7 @@ def open_login_window() -> Optional[int]:
             or _linked(profile / "DevToolsActivePort")):
         return None
     try:
-        return _start_browser(exe, 0, str(profile), JWXK_HOME)
+        return _start_browser(exe, 0, str(profile), JWXK_HOME, pac)
     except OSError:
         return None
 
@@ -381,7 +415,9 @@ def verify_and_fetch_student(
     url = f"{BASE_URL}/student/{stu_code}.do?timestamp={int(time.time() * 1000)}"
     try:
         start = time.time()
-        r = requests.get(url, headers=auth.build_headers(), timeout=timeout, allow_redirects=False)
+        proxy = campus_direct.proxy_for(url)
+        route = {"proxies": {"https": proxy}} if proxy else {}
+        r = requests.get(url, headers=auth.build_headers(), timeout=timeout, allow_redirects=False, **route)
         end = time.time()
         if r.status_code == 401:
             auth.check_failure = "login"
