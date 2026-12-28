@@ -1,12 +1,14 @@
 # JNU-CourseKit · 暨大选课助手
 
+## [下载最新版 v1.5.7 · Windows x64 免安装版](https://github.com/shiqi-works/JNU-CourseKit/releases/latest/download/JNU-CourseKit.exe)
+
+**本版更新**　首次登录后，识别到官网已登记的唯一符合条件的通选志愿时，排课首页会直接显示「查看补选」。无需添加首选或刷新，补选仍需本人确认启用。
+
+[查看 v1.5.7 更新说明](https://github.com/shiqi-works/JNU-CourseKit/releases/tag/v1.5.7) · [历史版本](https://github.com/shiqi-works/JNU-CourseKit/releases)
+
 面向暨南大学本科生的非官方 Windows 工具，支持排课、时间冲突检查、备选班安排和选课结果核对。请按学校公布的开放时间使用本人账号，核对后再决定是否提交。
 
-## 下载 Windows 免安装版
-
-**[下载 v1.5.7 预发布版](https://github.com/shiqi-works/JNU-CourseKit/releases/download/v1.5.7/JNU-CourseKit.exe)** · [查看版本说明](https://github.com/shiqi-works/JNU-CourseKit/releases/tag/v1.5.7) · [下载最新稳定版](https://github.com/shiqi-works/JNU-CourseKit/releases/latest/download/JNU-CourseKit.exe)
-
-以下说明适用于 v1.5.7。需要 Windows x64 和 Microsoft Edge，无需安装扩展、Python 或 Node.js。升级前先退出旧版，再运行下载的 `JNU-CourseKit.exe`。第二阶段自动补选已用模拟教务数据测试，实际结果以学校系统为准。
+需要 Windows x64 和 Microsoft Edge，无需安装扩展、Python 或 Node.js。升级前先退出旧版，再运行下载的 EXE 文件。第二阶段自动补选已用模拟教务数据测试，实际结果以学校系统为准。
 
 ### 本学期第二阶段自动补选
 
