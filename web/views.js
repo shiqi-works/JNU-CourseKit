@@ -221,6 +221,12 @@ export function planner(ctx) {
     <section class="center stack">
       <div class="row"><h2>周课表</h2>${select('active',s.plans.map((p,i)=>[i,p.name]),s.active)}
         ${tool('plans','ellipsis','管理方案')}<div class="grow"></div>
+        <select aria-label="校区作息" data-bind="bellCampus" title="只切换上课时间，不改变教务校区">
+          ${!ctx.bellCampus?'<option value="">自定义作息</option>':''}
+          <option value="zhuhai" ${ctx.bellCampus==='zhuhai'?'selected':''}>珠海</option>
+          <option value="panyu" ${ctx.bellCampus==='panyu'?'selected':''}>番禺</option>
+        </select>
+        ${btn('manual',icon('pencil')+'手动编辑','','tone0')}
         <div class="legend">${['方案内','通选','其他','实验','体育'].map((x,i)=>`<span><i class="tone${i}"></i>${x}</span>`).join('')}</div></div>
       <div id="hint" aria-live="polite"></div><div id="grid" class="grow"></div>
     </section>
@@ -304,14 +310,14 @@ function resultPanel({s,by,data,pending}) {
 export function command(ctx) {
   const {s,by,plan,run,opening,auth:a,diag,data,problems}=ctx
   const rows=run.groups??plan.groups
-  const status=run.active?(run.live?chip('已确认提交任务',4):chip('离线彩排中',1)):
+  const status=run.active?(run.live?chip(run.checking?'正在复核资格':run.armed?'定时待命 · 保持窗口打开':'已确认提交任务',4):chip('离线彩排中',1)):
     data.demo?chip('示例课程 · 禁止实操',4):ctx.pending?.items?.length?chip('请先核验',4):
     run.live&&run.groups?chip('任务已结束，请核对结果',2):chip('等待本人确认',2)
   const controls=run.active?btn('stop',icon('square')+'停止任务','','primary'):
     `${btn('dry',icon('flask-conical')+'离线彩排','','tone0')}
       ${data.demo?btn('openCloudScan','登录并更新目录','','primary'):
+        btn('liveArm',icon('clock')+'确认后定时提交','','tone2')+
         split('liveNow',icon('list-checks')+'核对并提交',
-          btn('liveArm','确认后定时提交')+
           btn('liveGeneral','仅提交通选预选')+
           btn('arm','定时彩排')+
           btn('generalRun','仅通选彩排'))}`
@@ -328,7 +334,7 @@ export function command(ctx) {
       ${btn('review',problems.length?`${problems.length} 项待核`:'主备班无冲突','',problems.length?'bad':'tone0')}
       ${chip(s.creditLimit?`学分上限 ${s.creditLimit}`:'学分上限待核',1)}
       ${check('defer','优先处理专业课',s.defer)}
-      <small>各批次独立开放，较晚开放的课程请另行安排。</small>
+      <small>开选前可确认定时。需要复核资格的班须同一时间开放，到点复核通过才会提交。</small>
     </div>
     ${diag?.checks?`<details class="diagBox" ${diag.open?'open':''}><summary>最近一次检查 ${e(diag.checked_at)} · ${diag.all_ok?'通过':'有待核对项'}</summary>${diagList(diag)}</details>`:''}
   </section>

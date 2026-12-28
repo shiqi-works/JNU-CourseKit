@@ -107,7 +107,7 @@ export function welcome(a,f){
         <button class="primary startAction" data-act="${act}" ${f.busy||f.disconnected||a.restore==='available'?'disabled':''}>${f.busy?'<i class="spin"></i>'+e(f.busy):progress||checking?label:label+' <span>→</span>'}</button>
         <small>${tip}</small>${!f.busy?retry:''}
       </div>
-      <div class="tourEntry"><span>第一次用？</span>${btn('tour','看排课图解 →')}</div>
+      <div class="tourEntry">${btn('manual','手动课表 · 免登录','','tone0')}${btn('tour','看排课图解 →')}</div>
     </section>
   </div></div>`
 }

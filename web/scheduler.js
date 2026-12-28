@@ -1,18 +1,32 @@
 export const days = '一二三四五六日'
-// 暨南大学校本部 / 珠海校区官方作息，共 13 节
-export const defaults = ['08:00-08:45','08:55-09:40','10:00-10:45','10:55-11:40',
-  '12:40-13:25','13:35-14:20','14:30-15:15','15:25-16:10','16:20-17:05','17:15-18:00',
-  '19:00-19:45','19:55-20:40','20:50-21:35']
-export const periods = [...defaults]
+// 教务处《暨南大学各校区上课时间表》 https://jwc.jnu.edu.cn/2021/0831/c6760a645743/page.htm
+export const campusPeriods = {
+  panyu:['08:30-09:15','09:25-10:10','10:30-11:15','11:25-12:10',
+    '13:05-13:50','14:00-14:45','14:55-15:40','15:50-16:35','16:45-17:30',
+    '18:30-19:15','19:25-20:10','20:20-21:05'],
+  zhuhai:['08:00-08:45','08:55-09:40','10:00-10:45','10:55-11:40',
+    '12:40-13:25','13:35-14:20','14:30-15:15','15:25-16:10','16:20-17:05','17:15-18:00',
+    '19:00-19:45','19:55-20:40','20:50-21:35']
+}
+const maxPeriods = campusPeriods.zhuhai.length
+export const defaults = campusPeriods.zhuhai
+export const periods = []
+const bandMasks = [0,0,0]
+export function band(p) {
+  const start=periods[p-1]?.slice(0,5)
+  return start<'12:00'?0:start<'18:00'?1:2
+}
 export function setPeriods(values) {
-  if (values.length!==13 || values.some((v,i)=>{
+  if (!Array.isArray(values) || ![12,13].includes(values.length) || values.some((v,i)=>{
     if (!/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(v)) return true
     const [a,b]=v.split('-')
     return b<=a || (i>0 && values[i-1].split('-')[1]>a)
   })) throw Error('节次起止时间应递增，且不能重叠')
-  periods.splice(0,13,...values)
+  periods.splice(0,periods.length,...values)
+  bandMasks.fill(0)
+  for(let p=1;p<=maxPeriods;p++) bandMasks[band(p)]|=1<<(p-1)
 }
-export const band = p => p <= 5 ? 0 : p <= 10 ? 1 : 2
+setPeriods(defaults)
 export const sum = list => list.reduce((n,c) => n + c.credits, 0)
 export const unique = a => [...new Set(a)]
 export const seq = n => Array.from({length:n},(_,i)=>i)
@@ -30,7 +44,7 @@ export function parseTime(text='') {
       for (let w=a;w<=b;w++) if (!parity || w%2===Number(parity==='单')) weeks.push(w)
     }
     const start=+first, end=+(last||first)
-    if (weeks.length && start>0 && end>=start && end<=13)
+    if (weeks.length && start>0 && end>=start && end<=maxPeriods)
       slots.push({weeks:unique(weeks), range:range+'周'+(parity||''), day:day==='天'?6:days.indexOf(day), start,end,room:room.trim()})
   }
   return slots
@@ -39,12 +53,12 @@ export function parseTime(text='') {
 export function prepare(raw) {
   const slots=parseTime(raw.time_place || '')
   let mask=0n, locks=0, weekly=Array(7).fill(0)
-  // 91 bits per teaching week (7 days × 13 periods). The smaller daily masks are for preferences only.
+  // Use a fixed stride across campuses. Period 13 must not alias the next morning.
   for (const s of slots) {
     const bits=((1<<(s.end-s.start+1))-1)<<(s.start-1)
     weekly[s.day]|=bits
     for (let p=s.start;p<=s.end;p++) locks|=1<<(s.day*3+band(p))
-    for (const w of s.weeks) mask |= BigInt(bits)<<BigInt((w-1)*91+s.day*13)
+    for (const w of s.weeks) mask |= BigInt(bits)<<BigInt(((w-1)*7+s.day)*maxPeriods)
   }
   const examText=raw.exam_time || raw.examTime || ''
   const exams=[...examText.matchAll(/(\d{4}-\d\d-\d\d)\s+(\d+):(\d\d)\s*[-~至–—～]\s*(\d+):(\d\d)/g)]
@@ -120,8 +134,8 @@ export function stats(list) {
   const week=seq(7).map(i=>list.reduce((v,c)=>v|c.weekly[i],0))
   const work=week.slice(0,5)
   const free=work.map((x,i)=>x?'':'周'+days[i]).filter(Boolean)
-  return {early:week.filter(x=>x&1).length, late:week.filter(x=>x&7168).length, free,
-    half:work.reduce((n,x)=>n+!(x&31)+!(x&992),0),
+  return {early:week.filter(x=>x&1).length, late:week.filter(x=>x&bandMasks[2]).length, free,
+    half:work.reduce((n,x)=>n+!(x&bandMasks[0])+!(x&bandMasks[1]),0),
     long:week.filter(x=>x&(x>>1)&(x>>2)&(x>>3)).length}
 }
 export const starred=(c,stars)=>stars.includes(c.key)||stars.includes(c.teacher)

@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ("index.html styles.css app.js scheduler.js timetable.js exporter.js icons.js "
-          "views.js welcome.js").split()
+          "views.js welcome.js manual.js manual.css").split()
 GUIDES = "home dry result query first extra order fixed".split()
 LIBRARIES = ("aiohappyeyeballs aiohttp aiosignal attrs certifi charset-normalizer frozenlist "
              "idna multidict propcache requests urllib3 websockets yarl packaging setuptools pyinstaller").split()

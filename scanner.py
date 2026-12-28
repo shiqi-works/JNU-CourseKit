@@ -19,6 +19,13 @@ BASE_DIR = data_dir(__file__)
 CATALOG_FILE = str(BASE_DIR / "courses_catalog.json")
 TEXT_OUT_FILE = str(BASE_DIR / "selectable_courses.txt")
 _WRITE_LOCK = threading.Lock()
+_CATEGORIES = {
+    "FANKC": ("displayFANKC", "programCourse.do"),
+    "XGXK": ("displayXGXK", "publicCourse.do"),
+    "TJKC": ("displayTJKC", "recommendedCourse.do"),
+    "TYKC": ("displayTYKC", "publicCourse.do"),
+    "QXKC": ("displayALLKC", "publicCourse.do"),
+}
 
 
 def _text(value):
@@ -148,7 +155,7 @@ def _flatten_course_item(raw_item, batch, teaching_class_type):
 
 
 def fetch_category(session: requests.Session, auth: AuthContext, batch, endpoint, teaching_class_type,
-                   query_content="", campus_filter=None, page_size=100, max_pages=50):
+                   query_content="", campus_filter=None, page_size=100, max_pages=50, *, cancelled=None):
     """任何缺页或不可识别响应都中止扫描，totalCount 按展开前的课程条目统计。"""
     data = dict(studentCode=auth.student_code, campus=auth.campus if campus_filter is None else campus_filter,
                 electiveBatchCode=batch["code"], teachingClassType=teaching_class_type,
@@ -158,6 +165,8 @@ def fetch_category(session: requests.Session, auth: AuthContext, batch, endpoint
     collected, seen = [], set()
     total, count = None, 0
     for page in range(max_pages):
+        if cancelled is not None and cancelled.is_set():
+            raise ValueError("已停止核对")
         qs = dict(data=data, pageSize=str(page_size), pageNumber=str(page), order="")
         try:
             resp = session.post(f"{BASE_URL}/elective/{endpoint}",
@@ -193,6 +202,43 @@ def fetch_category(session: requests.Session, auth: AuthContext, batch, endpoint
             return collected
         time.sleep(0.08)
     raise ValueError("课程目录被截断，已保留原目录")
+
+
+def refresh_targets(auth, student, targets, cancelled):
+    """开选后只读复核确认过的班，按批次和课型合并查询，不读写本地目录。"""
+    queries = {}
+    for cid, row in targets.items():
+        kind = row["teaching_class_type"]
+        # 通选和全校目录较大，沿用已有的课程关键词查询。
+        query = "Y," + row["course_name"] if kind in ("XGXK", "QXKC") else ""
+        queries.setdefault((row["batch_code"], kind, query), set()).add(cid)
+
+    batches = get_selectable_batches(student)
+    found = {}
+    with requests.Session() as session:
+        for (code, kind, query), expected in queries.items():
+            matches = [b for b in batches if _text(b.get("code")) == code]
+            if len(matches) != 1 or kind not in _CATEGORIES:
+                raise ValueError("开选后批次或课型无法核实，未提交")
+            show, endpoint = _CATEGORIES[kind]
+            b = dict(matches[0])
+            if _flag(b.get(show)) is not True:
+                raise ValueError("开选后课型已不可查询，未提交")
+            b["isMajor"] = _text(b.get("isMajor")) or _text(student.get("isMajor"))
+            b["term"] = _term(b) or _term(student)
+            b["campus"] = _text(b.get("campus") or b.get("campusCode")) or auth.campus
+            session.headers.clear()
+            session.headers.update(auth.build_headers(b["typeCode"]))
+            rows = fetch_category(session, auth, b, endpoint, kind, query, cancelled=cancelled)
+            for row in rows:
+                cid = row["class_id"]
+                if cid in expected:
+                    if cid in found:
+                        raise ValueError(f"开选后教学班 {cid} 不唯一，未提交")
+                    found[cid] = row
+    if found.keys() != targets.keys():
+        raise ValueError("开选后未能查全已确认的主备班，未提交，请更新目录")
+    return found
 
 
 def _index(rows):
@@ -288,14 +334,13 @@ def scan_all(source="auto", cdp_port=9222, include_qxkc=False, keyword="", all_c
                                  campus=_text(b.get("campus") or b.get("campusCode"))))
             session.headers.clear()
             session.headers.update(auth.build_headers(b["typeCode"]))
-            tasks = [("displayFANKC", "programCourse.do", "FANKC"),
-                     ("displayXGXK", "publicCourse.do", "XGXK")]
+            tasks = ["FANKC", "XGXK"]
             if not keyword:
-                tasks.extend([("displayTJKC", "recommendedCourse.do", "TJKC"),
-                              ("displayTYKC", "publicCourse.do", "TYKC")])
+                tasks.extend(["TJKC", "TYKC"])
             if keyword or include_qxkc:
-                tasks.append(("displayALLKC", "publicCourse.do", "QXKC"))
-            for show, endpoint, kind in tasks:
+                tasks.append("QXKC")
+            for kind in tasks:
+                show, endpoint = _CATEGORIES[kind]
                 if _flag(b.get(show)) is not True:
                     continue
                 query = f"Y,{keyword}" if keyword and kind in ("XGXK", "QXKC") else keyword

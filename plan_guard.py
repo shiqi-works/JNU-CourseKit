@@ -50,7 +50,7 @@ def _meetings(text, cid):
     if (not matches or len(matches) != len(re.findall(_DAY, text))
             or re.search(r"待定|未安排|未确定", text)):
         raise ValueError(f"教学班 {cid} 的上课时间无法完整识别")
-    # 每周 7 天、每天 13 节。未知周次不能视为没有冲突。
+    # 珠海有第 13 节，为所有校区留出相同位宽，避免跨日、跨周误判。
     mask = 0
     for item in matches:
         ranges, parity, day, first, last = item.groups()
@@ -96,13 +96,15 @@ def _exams(text, cid):
     return exams
 
 
-def _check_context(catalog, item, cid, fixed):
+def _check_context(catalog, item, cid, fixed, defer):
     if item.get("class_id") != cid:
         raise ValueError(f"教学班 {cid} 的目录索引不一致")
     reasons = item.get("review_reasons") or []
     if fixed:
         # A class already on the student's timetable is never being applied for.
         reasons = [r for r in reasons if r not in ("缺少可选标记", "缺少冲突标记", "主辅修标记不明确")]
+    elif defer:
+        reasons = [r for r in reasons if r != "缺少可选标记"]
     if reasons or item.get("variants"):
         raise ValueError(f"教学班 {cid} 的目录信息不唯一或不完整，需人工核对")
     code = item.get("batch_code")
@@ -134,12 +136,12 @@ def _check_context(catalog, item, cid, fixed):
     if not fixed:
         if item.get("is_conflict") not in (False, "0"):
             raise ValueError(f"教学班 {cid} 官方冲突状态异常，请核对")
-        if item.get("can_select") not in (True, "1"):
+        if not defer and item.get("can_select") not in (True, "1"):
             raise ValueError(f"教学班 {cid} 未明确允许选课，请核对资格")
 
 
-def validate_plan(catalog: dict, groups: list, fixed: list, credit_limit=None, *, live=False) -> None:
-    """按组核对所有可达组合。每组互斥，跨组均须兼容，学分按组内最大值计。"""
+def validate_plan(catalog: dict, groups: list, fixed: list, credit_limit=None, *, live=False, arming=False) -> set:
+    """按组核对所有组合。仅预挂时返回待复核的班号，提交前必须通过普通 live 核对。"""
     courses = catalog.get("courses") if isinstance(catalog, dict) else None
     if not isinstance(courses, dict) or not isinstance(groups, list) or not 1 <= len(groups) <= 100:
         raise ValueError("请先读取课程目录并选择有效课程组")
@@ -151,7 +153,7 @@ def validate_plan(catalog: dict, groups: list, fixed: list, credit_limit=None, *
     if limit is not None and limit <= 0:
         raise ValueError("学分上限必须大于零")
     workload = Decimal(0)
-    registered, seen, terms = set(), set(), set()
+    registered, seen, terms, deferred = set(), set(), set(), set()
     prior = []
     for index, group in enumerate([[x] for x in fixed] + groups):
         if not isinstance(group, list) or not 1 <= len(group) <= 3:
@@ -165,7 +167,11 @@ def validate_plan(catalog: dict, groups: list, fixed: list, credit_limit=None, *
             seen.add(cid)
             c = courses[cid]
             if live:
-                _check_context(catalog, c, cid, index < len(fixed))
+                is_fixed = index < len(fixed)
+                defer = arming and not is_fixed and c.get("can_select") in ("0", False, "", None)
+                if defer:
+                    deferred.add(cid)
+                _check_context(catalog, c, cid, is_fixed, defer)
             if c.get("term"):
                 terms.add(str(c["term"]))
                 if len(terms) > 1:
@@ -194,3 +200,4 @@ def validate_plan(catalog: dict, groups: list, fixed: list, credit_limit=None, *
         workload += max(credits, default=Decimal(0))
     if limit is not None and workload > limit:
         raise ValueError(f"固定课及备选组合最高 {workload} 学分，超过 {limit} 学分上限")
+    return deferred

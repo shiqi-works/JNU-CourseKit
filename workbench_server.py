@@ -23,6 +23,7 @@ from fusion import Ledger, execute, owner, reconcile
 from verification import read_results, ResultError, class_id, matches
 from plan_guard import validate_plan, lab_id
 from runtime_paths import browser_environment, data_dir
+from manual_schedule import register_manual
 
 ROOT = Path(__file__).resolve().parent
 DATA = data_dir(__file__)
@@ -31,6 +32,7 @@ STATE = DATA / "workbench_state.json"
 ASSETS = {
     "index.html", "styles.css", "app.js", "scheduler.js",
     "timetable.js", "exporter.js", "icons.js", "views.js", "welcome.js",
+    "manual.js", "manual.css",
 }
 GUIDE_ASSETS = {
     "home.png", "dry.png", "result.png", "query.png",
@@ -400,6 +402,18 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
             raise web.HTTPConflict(text='请先更新当前账号和校区的课程目录')
         return current
 
+    def manual_scope(request):
+        # A stale tab must never read or write another student's timetable.
+        expected = request.headers.get('X-Plan-Scope', '')
+        if expected == 'guest':
+            return 'guest'
+        cat, _ = require_snapshot()
+        if not expected or expected != scope_of(cat):
+            raise web.HTTPConflict(text='登录或目录已改变，请重新打开课表')
+        return owner(cat['student']['code'])
+
+    register_manual(app, state_path.parent/'manual_schedule.json', manual_scope)
+
     def available():
         if busy.locked():
             raise web.HTTPConflict(text='另一窗口或队列正在处理，请先结束该任务')
@@ -694,7 +708,15 @@ def create_app(state_path:Path=STATE, catalog_path:Path=CATALOG, *, manager=None
                 if not mgr.auth or not mgr.student_data:
                     raise ValueError('请先本人登录验证')
                 async def refresh():
-                    return await asyncio.to_thread(mgr.revalidate)
+                    # Stopping a queue cannot kill a running thread. Hold the shared
+                    # session lock until the last verification has finished mutating it.
+                    check=asyncio.create_task(asyncio.to_thread(mgr.revalidate))
+                    try:
+                        return await asyncio.shield(check)
+                    except asyncio.CancelledError:
+                        with contextlib.suppress(Exception):
+                            await check
+                        raise
                 if time.monotonic()-mgr.checked>90 and not await refresh():
                     raise ValueError(mgr.last_error or '请重新检测登录状态')
                 await execute(ws,mgr.auth,mgr.student_data,cat,payload,ledger,refresh=refresh)

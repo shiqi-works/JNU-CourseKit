@@ -8,17 +8,18 @@ import {setImmediate as flush} from 'node:timers/promises'
 const course=(id,n,day,batch)=>({
   class_id:id,course_number:n,course_name:n,teacher:'老师'+id,
   time_place:'1-10周 星期'+day+' 第3节-第4节',credit:'2',
-  capacity:40,selected:40,batch_type:batch,batch_code:batch,teaching_class_type:batch==='01'?'XGXK':'FANKC'
+  capacity:40,selected:40,can_select:'1',is_conflict:false,batch_type:batch,batch_code:batch,teaching_class_type:batch==='01'?'XGXK':'FANKC'
 })
 let instance=0
-async function app({demo=false,empty=false,conflict=false,stored=null,missing=false}={}) {
+async function app({demo=false,empty=false,conflict=false,stored=null,missing=false,setup}={}) {
   const catalog={demo,scope_id:'scope',catalog_id:'catalog',campus:'示例',browsers:[],
     reference:empty?[]:['1','2','3'],courses:{
       1:course('1','A','一','02'),2:course('2','A',conflict?'三':'二','02'),
       3:course('3','B','三','01'),4:course('4','C','四','02')
-    },batches:[{code:'01',type_code:'01',begin_time:'2030-01-01 10:00:00'},
-      {code:'02',type_code:'02',begin_time:'2030-01-02 10:00:00'}]}
+    },batches:[{code:'01',type_code:'01',begin_time:'2020-01-01 10:00:00'},
+      {code:'02',type_code:'02',begin_time:'2020-01-02 10:00:00'}]}
   if(missing)catalog.courses['1'].selected=null
+  setup?.(catalog)
   const nodes={},events={},requests=[],messages=[]
   const get=k=>nodes[k]??={dataset:{},innerHTML:'',append(){},open:false,
     showModal(){this.open=true},close(){this.open=false},addEventListener(){}}
@@ -107,7 +108,7 @@ test('timed submission requires confirmation, sends scope-specific goals and ear
   assert.equal(a.state().scope_id,'scope')
   await a.click('liveArm')
   assert.equal(a.messages.length,0)
-  assert.match(a.nodes.dialog.innerHTML,/2030-01-01/)
+  assert.match(a.nodes.dialog.innerHTML,/2020-01-01/)
   await a.click('confirmLive')
   assert.equal(a.messages.length,1)
   const [msg]=a.messages
@@ -115,7 +116,7 @@ test('timed submission requires confirmation, sends scope-specific goals and ear
   assert.deepEqual(msg.fixed,['4'])
   assert.equal(msg.credit_limit,18.5)
   assert.equal(msg.catalog_id,'catalog')
-  assert.deepEqual(msg.options,{mode:'live_arm',begin_time:'2030-01-01 10:00:00'})
+  assert.deepEqual(msg.options,{mode:'live_arm',begin_time:'2020-01-01 10:00:00'})
   await a.message({type:'verified',class_ids:[],wish_ids:['3'],pending_ids:['1']})
   assert.deepEqual(a.state().fixed,['4'])
   assert.deepEqual(a.state().registered,['3'])
@@ -136,6 +137,29 @@ test('timed submission requires confirmation, sends scope-specific goals and ear
   await a.click('confirmLive')
   assert.equal(a.messages.length,2,'an unrelated released course remains available')
   assert.deepEqual(a.messages[1].groups,[['1','2']],'registered wishes must not be submitted again')
+})
+
+test('pre-opening confirmation can defer only eligibility and rejects mixed starts',async()=>{
+  const prepare=(year=2090,mixed=false,conflict=false)=>app({setup({courses,batches}){
+    Object.assign(courses['2'],{can_select:'',is_conflict:conflict,review_reasons:['缺少可选标记']})
+    batches.forEach(b=>b.begin_time=b.begin_time.replace('2020',year))
+    if(!mixed)batches[1].begin_time=batches[0].begin_time
+  }})
+  const action=async(a,act='liveArm')=>{
+    await a.click(act)
+    return a.nodes.dialog.innerHTML.includes('confirmLive')
+  }
+  assert.equal(await action(await prepare(2020),'liveNow'),false)
+  assert.equal(await action(await prepare(2020)),false)
+  assert.equal(await action(await prepare(2090,true)),false)
+  assert.equal(await action(await prepare(2090,false,true)),false)
+  const a=await prepare()
+  assert.equal(await action(a,'liveNow'),false)
+  assert.equal(await action(a),true)
+  assert.match(a.nodes.dialog.innerHTML,/开选后复核资格/)
+  assert.equal(a.messages.length,0)
+  await a.click('confirmLive')
+  assert.equal(a.messages[0].options.mode,'live_arm')
 })
 
 test('seat notifications never submit, and only exact verified classes become fixed',async()=>{

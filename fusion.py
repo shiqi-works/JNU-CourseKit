@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -13,6 +14,7 @@ from pathlib import Path
 import aiohttp
 
 import jnu_auth
+import scanner
 from plan_guard import lab_id, validate_plan
 from verification import read_results, matches, ResultError
 
@@ -61,8 +63,12 @@ def validate_session(auth, student, catalog, groups):
             kind = str(b.get('typeCode') or '')
             if kind not in ('01', '02') or kind != row['batch_type'] or kind != old['type_code']:
                 raise ValueError('批次类型变化或缺失，请刷新目录')
-            if str(row['campus']) != campus or (b.get('campus') and str(b['campus']) != campus):
+            if str(row['campus']) != campus or any(
+                    b.get(key) and str(b[key]) != campus for key in ('campus','campusCode')):
                 raise ValueError('校区不匹配，停止操作')
+            term=scanner._term(b) or scanner._term(student)
+            if term and row.get('term') and term!=row['term']:
+                raise ValueError('批次学期变化，请重新读取目录')
             major = str(row.get('is_major', ''))
             if major not in ('0','1') or any(v is not None and str(v) not in ('',major)
                     for v in (b.get('isMajor'), student.get('isMajor'))):
@@ -251,6 +257,38 @@ async def send_one(session, auth, course, wish):
     return 'uncertain'
 
 
+async def _verify_at_open(ws, auth, catalog, groups, fixed, limit, refresh, now):
+    """After opening, read every confirmed primary/backup and re-run the full live guard."""
+    await ws.send_json(dict(type='log',phase='checking',text='已到开放时间，正在只读复核账号和主备班资格'))
+    student=await refresh()
+    if not student:
+        raise ValueError('开选时登录失效，未提交，请重新验证')
+    windows=validate_session(auth,student,catalog,groups)
+    if not all(begin<=now()<end for begin,end in windows.values()):
+        raise ValueError('当前已不在确认的选课时段内，未提交')
+    targets={cid:catalog['courses'][cid] for cid in windows}
+    cancelled=threading.Event()
+    try:
+        latest=await asyncio.to_thread(scanner.refresh_targets,auth,student,targets,cancelled)
+    finally:
+        # Cancelling to_thread cannot stop an in-flight read. Prevent further pages.
+        cancelled.set()
+    for cid,old in targets.items():
+        current=latest.get(cid)
+        fields=('class_id','course_number','course_name','teacher','campus','term','credit',
+                'batch_code','batch_type','teaching_class_type','is_major','has_test',
+                'test_class_id','test_class_ids','time_place','exam_time')
+        if not current or any(current.get(k)!=old.get(k) for k in fields):
+            raise ValueError(f'教学班 {cid} 的信息已变动，未提交，请更新目录后重新确认')
+    checked=dict(catalog,courses={**catalog['courses'],**latest})
+    validate_plan(checked,groups,fixed,limit,live=True)
+    windows=validate_session(auth,student,checked,groups)
+    if not all(begin<=now()<end for begin,end in windows.values()):
+        raise ValueError('核对期间已超出选课时段，未提交')
+    await ws.send_json(dict(type='log',text='主备班信息一致，学校已明确允许选课'))
+    return checked['courses'],windows
+
+
 async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, reader=None,
                   refresh=None, now=time.time, sleep=asyncio.sleep):
     """Run a confirmed plan once. The caller owns the whole-workbench execution lock."""
@@ -264,7 +302,8 @@ async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, r
     if mode=='live_single' and (len(groups)!=1 or len(groups[0])!=1):
         raise ValueError('单班操作只能包含一个教学班')
     courses=catalog['courses']
-    validate_plan(catalog,groups,payload.get('fixed',[]),payload.get('credit_limit'),live=True)
+    fixed,limit=payload.get('fixed',[]),payload.get('credit_limit')
+    deferred=validate_plan(catalog,groups,fixed,limit,live=True,arming=mode=='live_arm')
     windows=validate_session(auth, student, catalog, groups)
     who=owner(auth.student_code)
     if ledger.rows(who):
@@ -284,17 +323,25 @@ async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, r
             if c['batch_type']=='01' and str(wishes.get(cid,1)) not in ('1','2','3'):
                 raise ValueError('志愿顺序不正确')
     start=min(windows[g[0]][0] for g in groups)
-    if mode=='live_arm' and start > now():
-        await ws.send_json(dict(type='log',text='按教务目录时间待命，开放前不提交'))
+    if deferred:
+        if any(begin!=start for begin,_ in windows.values()):
+            raise ValueError('需开选复核的主备班必须同时开放，请按开放时间分开安排')
+        if start<=now() or not refresh:
+            raise ValueError('目录未明确允许选课，当前无法预挂，请更新目录后再核对')
+    if mode=='live_arm' and (deferred or start > now()):
+        text='已待命，开放后先复核资格，全部通过才提交' if deferred else '按教务目录时间待命，开放前不提交'
+        await ws.send_json(dict(type='log',text=text))
         # Revalidate once while waiting, outside the opening-time critical path.
-        if refresh and start-now()>15:
+        if not deferred and refresh and start-now()>15:
             await sleep(start-now()-12)
             fresh=await refresh()
             if not fresh:
                 raise ValueError('登录已失效，请重新验证')
             windows=validate_session(auth,fresh,catalog,groups)
-        while start>now():
-            await sleep(min(start-now(),1))
+        while (remaining:=start-now())>0:
+            await sleep(min(remaining,1))
+        if deferred:
+            courses,windows=await _verify_at_open(ws,auth,catalog,groups,fixed,limit,refresh,now)
     began=time.monotonic()
     submitted={}
     async def step(group,cid,rank,phase,detail=''):
@@ -312,6 +359,8 @@ async def execute(ws, auth, student, catalog, payload, ledger, *, sender=None, r
                     await step(g,cid,rank,'未提交','该批次未开放或已截止，请分批安排')
                     break
                 c=courses[cid]
+                if getattr(ws,'closed',False) is True:
+                    raise asyncio.CancelledError
                 ledger.reserve(who,c)
                 submitted[cid]=(g,rank)
                 try:

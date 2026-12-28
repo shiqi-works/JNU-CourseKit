@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import {prepare,parseTime,solve,conflict,issues,groupIssues,openingTime,chinaTime,sum,defaults,setPeriods} from './web/scheduler.js'
-import {calendar} from './web/exporter.js'
-import {layout} from './web/timetable.js'
+import {prepare,parseTime,solve,conflict,issues,groupIssues,openingTime,chinaTime,sum,defaults,setPeriods,periods,campusPeriods,stats,band} from './web/scheduler.js'
+import {calendar,png} from './web/exporter.js'
+import {layout,timetable} from './web/timetable.js'
 
 const course=(id,key,weeks,day='一',examTime='')=>prepare({class_id:id,course_number:key,
   course_name:key,teacher:id,credit:'2',time_place:`${weeks}周 星期${day} 第3节-第4节 广州,`,examTime})
@@ -103,13 +103,64 @@ test('custom bell times propagate to calendar and reject overlap',()=>{
   assert.throws(()=>setPeriods(custom))
   setPeriods(defaults)
 })
+test('Zhuhai period 13 has its own bit at day and week boundaries',()=>{
+  setPeriods(campusPeriods.panyu)
+  const make=(id,t)=>prepare({class_id:id,course_name:id,teacher:'',time_place:t})
+  const late=make('晚课','1周 星期日 第13节 北楼')
+  assert.equal(late.unknown,false)
+  assert.equal(conflict(late,make('早课','2周 星期一 第1节 南楼')),'')
+  assert.equal(conflict(late,make('同晚','1周 星期日 第12-13节 东楼')),'撞课')
+  assert.equal(parseTime('1周 星期日 第14节 东楼').length,0)
+  assert.equal(stats([late]).late,1)
+  assert.match(timetable([late],null,''),/核对校区/)
+  assert.throws(()=>calendar([late],'2027-03-01'),/校区/)
+  assert.throws(()=>png([late],'课表'),/校区/)
+  setPeriods(campusPeriods.zhuhai)
+  try {
+    assert.equal(band(5),1)
+    assert.equal(band(10),1)
+    assert.equal(band(11),2)
+    assert.equal(stats([make('下午','2周 星期一 第10节')]).late,0)
+    const html=timetable([late],null,'')
+    assert.match(html,/data-periods="13"/)
+    assert.match(html,/20:50-21:35/)
+    assert.match(html,/data-act="detail"/)
+    const ics=calendar([late],'2027-03-01')
+    assert.match(ics,/DTSTART:20270307T125000Z/)
+    assert.match(ics,/DTEND:20270307T133500Z/)
+  } finally {setPeriods(campusPeriods.panyu)}
+  assert.equal(periods.length,12)
+  assert.equal(band(10),2)
+  assert.equal(stats([make('傍晚','2周 星期一 第10节')]).late,1)
+  setPeriods(defaults)
+})
+test('manual editor uses the chosen campus and custom times without changing planner state',()=>{
+  const edited={...a,name:'<名称>',clash:true,slots:[{...a.slots[0],room:'番禺教学大楼 A&B',from:'10:23',to:'11:37'}]}
+  const html=timetable([edited],null,'',7,{manual:true,times:campusPeriods.zhuhai})
+  assert.equal(html.match(/data-edit="add"/g).length,7*13)
+  assert.match(html,/data-edit="add" data-id="6-13"/)
+  assert.match(html,/data-edit="edit" data-id="1"/)
+  assert.doesNotMatch(html,/data-act=|<名称>/)
+  assert.match(html,/番禺教学大楼 A&amp;B/)
+  assert.match(html,/10:23-11:37/)
+  assert.match(html,/1-8周/)
+  assert.match(html,/时间冲突/)
+  const ics=calendar([edited],'2027-03-01',campusPeriods.zhuhai)
+  assert.match(ics,/DTSTART:20270301T022300Z/)
+  assert.match(ics,/DTEND:20270301T033700Z/)
+  const panyu=timetable([a],null,'',7,{manual:true,times:campusPeriods.panyu})
+  assert.equal(panyu.match(/data-edit="add"/g).length,7*12)
+  assert.match(panyu,/10:30-12:10/)
+  assert.equal(periods.length,13)
+})
+
 test('Zhuhai campus official 13 periods and period 13 conflict detection',()=>{
   assert.equal(defaults.length,13)
   assert.equal(defaults[0],'08:00-08:45')
   assert.equal(defaults[4],'12:40-13:25')
   assert.equal(defaults[9],'17:15-18:00')
   assert.equal(defaults[12],'20:50-21:35')
-  assert.throws(()=>setPeriods(defaults.slice(0,12)))
+  assert.throws(()=>setPeriods(defaults.slice(0,11)))
   const period13=prepare({class_id:'p13',course_number:'戊',course_name:'戊',
     teacher:'教师',credit:'2',time_place:'1-16周 星期一 第13节 珠海,'})
   const period12=prepare({class_id:'p12',course_number:'己',course_name:'己',

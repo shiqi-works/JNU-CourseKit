@@ -1,4 +1,5 @@
-import {prepare,conflict,issues,groupIssues,openingTime,chinaTime,solve,unique,escape as e,periods,defaults,setPeriods} from './scheduler.js'
+import {prepare,conflict,issues,groupIssues,openingTime,chinaTime,solve,unique,escape as e,periods,campusPeriods,setPeriods} from './scheduler.js'
+import {openManual,closeManual} from './manual.js'
 import {timetable,ghostMarkup} from './timetable.js'
 import {calendar,download,png} from './exporter.js'
 import {shell,planner,library,seatLeft,smart,command,radar,settings,results,diagList,tool,btn,chip} from './views.js'
@@ -27,7 +28,8 @@ const activeGroups=()=>plan().groups.filter(g=>by[g[0]]&&!fixed().some(c=>c.key=
 const nextOpening=()=>run.active?run.begin:openingTime(activeGroups(),by,data.batches)
 const checkGroups=groups=>groupIssues(groups.map(g=>g.map(id=>by[id])),fixed(),s.creditLimit)
 const online=()=>ws?.readyState===1
-const context=()=>({s,data,all,by,page,ui,list:list(),plan:plan(),run,online:online(),offset,batch:batch(),opening:nextOpening(),problems:checkGroups(activeGroups()),watch,auth,diag,pending})
+const bellCampus=()=>Object.keys(campusPeriods).find(k=>campusPeriods[k].join()===periods.join())
+const context=()=>({s,data,all,by,page,ui,list:list(),plan:plan(),run,online:online(),offset,batch:batch(),opening:nextOpening(),problems:checkGroups(activeGroups()),watch,auth,diag,pending,bellCampus:bellCampus()})
 const toggle=(a,k)=>a.includes(k)?a.filter(x=>x!==k):[...a,k]
 const icons=()=>window.lucide?.createIcons()
 const effectiveOffsetMs=()=>auth?.clock_synced?(offset+(auth.server_offset_ms||0)):offset
@@ -189,6 +191,10 @@ function connect() {
   }
   ws.onmessage=ev=>{
     const m=JSON.parse(ev.data)
+    if(m.type==='step'||m.phase==='checking'){
+      run.armed=false
+      run.checking=m.phase==='checking'
+    }
     if(m.type==='step') {
       run.steps[m.group]=m
       run.log.unshift(`${time()}  ${m.cid}  P${m.rank} ${m.phase}${m.detail?' · '+m.detail:''}`)
@@ -263,16 +269,29 @@ function askConfirmLive(mode,singleId=null) {
   if(!groups)return
   if(groups.flat().some(registeredWish))
     throw Error('队列中已有登记志愿，请核对后移除该班，避免重复申请')
-  const ambiguous=groups.flat().map(id=>by[id]).find(c=>c.variants?.length||c.review_reasons?.length)
-  if(ambiguous){detail(ambiguous);throw Error('请核对目录中标记的教学班信息')}
   const begin=openingTime(groups,by,data.batches)
-  if(!begin)throw Error('有课程缺少批次开放时间，请更新目录')
+  if(!begin||!Number.isFinite(chinaTime(begin)))throw Error('有课程缺少批次开放时间，请更新目录')
   const scheduled=mode==='liveArm'
-  const timing=scheduled?`最早批次从 ${e(begin)} 开放，届时只处理已开放的批次。请单独安排更晚开放的课程。`:
+  const future=chinaTime(begin)>Date.now()+effectiveOffsetMs()
+  if(!scheduled&&future)throw Error('批次还未开放。请点「确认后定时提交」提前待命。')
+  const courses=groups.flat().map(id=>by[id])
+  const needsCheck=c=>['0',false,'',null,undefined].includes(c.can_select)
+  const deferred=courses.some(needsCheck)
+  const ambiguous=courses.find(c=>c.variants?.length||![false,'0'].includes(c.is_conflict)||
+    c.review_reasons?.some(reason=>!(needsCheck(c)&&reason==='缺少可选标记')))
+  if(ambiguous){detail(ambiguous);throw Error('请核对教学班信息和官方冲突标记')}
+  if(deferred){
+    if(!scheduled||!future)throw Error('目录尚未明确允许选课。请更新教务目录，核对资格后再提交。')
+    if(courses.some(c=>chinaTime(openingTime([[c.id]],by,data.batches))!==chinaTime(begin)))
+      throw Error('待复核的队列中，所有主备班必须同时开放。请分开安排。')
+  }
+  const timing=deferred?`${e(begin)} 开放。届时先向学校复核登录和全部主备班。资格仍不明确、信息变化或查询失败，整队都不会提交。`:
+    scheduled&&future?`最早批次从 ${e(begin)} 开放，届时只处理已开放的批次。请单独安排更晚开放的课程。`:
     '确认后仅提交当前已开放的批次。未开放的课程需要单独安排。'
   confirmation={mode,groups,begin,envelope:envelope(),student:auth.student_code,wishes:{...s.wishes}}
   show(scheduled?'确认定时选课':'确认提交选课',`<div class="stack">
     <p>${timing}</p>
+    ${scheduled&&future?'<small>保持电脑唤醒和工作台在线。可随时停止待命，刷新或关闭工作台会取消等待。</small>':''}
     <div class="flow">
       ${chip(e(`本人账号 ${auth.student_name||''} (${auth.student_code||''})`),0)}
       ${chip(`共 ${groups.length} 组`,2)}
@@ -280,7 +299,7 @@ function askConfirmLive(mode,singleId=null) {
     </div>
     <div class="confirmation">${groups.map(g=>g.map((id,i)=>{
       const c=by[id]
-      return `<div>P${i+1} · ${e(c.name)} · ${e(c.teacher)} · 班号 ${e(id)}${c.test_class_id?' · 实验班 '+e(c.test_class_id):''} ${c.batch_type==='01'?' · 志愿 '+e(s.wishes[id]||1):''}<small>${e(c.short)} · ${e(c.batch_name||c.batch_code)} · ${e(openingTime([[id]],by,data.batches))}</small></div>`
+      return `<div>P${i+1} · ${e(c.name)} · ${e(c.teacher)} · 班号 ${e(id)}${c.test_class_id?' · 实验班 '+e(c.test_class_id):''} ${c.batch_type==='01'?' · 志愿 '+e(s.wishes[id]||1):''} ${needsCheck(c)?chip('开选后复核资格',1):''}<small>${e(c.short)} · ${e(c.batch_name||c.batch_code)} · ${e(openingTime([[id]],by,data.batches))}</small></div>`
     }).join('')).join('<hr>')}</div>
     <small>将提交真实选课申请。请核对所有主备班、志愿顺序及本人学分额度。志愿登记后仍需等待学校筛选。</small>
     <div class="flow">${btn('close','取消','','tone5')}${btn('confirmLive',scheduled?'确认定时提交':'确认立即提交','','primary')}</div>
@@ -401,12 +420,13 @@ function commit(reset=false) {
   save()
   render()
 }
-function grid(forceDays=0) {
+function grid(forceDays=0,extraPeriod=false) {
   if(!$('#grid'))return
   previewId=null
   clearTimeout(previewTimer)
   const courses=list()
-  $('#grid').innerHTML=timetable(courses,null,ui.cell,forceDays)
+  const times=extraPeriod&&periods.length===12?[...periods,'核对校区']:periods
+  $('#grid').innerHTML=timetable(courses,null,ui.cell,forceDays,{times})
   for(const el of document.querySelectorAll('#grid .lesson')) {
     if(s.fixed.includes(el.dataset.id))el.classList.add('locked')
   }
@@ -425,8 +445,12 @@ function applyPreview(ghost) {
   const courses=list()
   const baseNeeds7=courses.some(c=>c.slots.some(sl=>sl.day>=5))
   const ghostNeeds7=ghost?.slots?.some(sl=>sl.day>=5)
-  if(ghostNeeds7 && curDays<7) { grid(7); return applyPreview(ghost) }
-  if(!ghost && !baseNeeds7 && curDays>5) { grid(5); return }
+  const daysNeeded=baseNeeds7||ghostNeeds7?7:5
+  const extra=periods.length===12&&[...courses,ghost].some(c=>c?.slots.some(sl=>sl.end===13))
+  if(curDays!==daysNeeded||Number(sched.dataset.periods)!==(extra?13:periods.length)){
+    grid(daysNeeded,extra)
+    return ghost?applyPreview(ghost):undefined
+  }
 
   previewId=nextId
   const layer=sched.querySelector('.previewLayer')
@@ -559,7 +583,7 @@ function detail(c) {
     <div class="flow">${chip(e(c.teacher))}${chip(c.credits+' 学分',1)}${chip(e(c.nature),2)}${chip(e(c.teaching_class_type),3)}</div>
     <small>课号 ${e(c.key)} · 教学班 ${c.id}</small><div>${e(c.time_place)}</div>
     <div>考试 ${e(c.examText||'未提供')}</div><small>${e(c.batch_name)} · ${e(c.batch_type)}<br>${e(c.batch_code)}</small>
-    ${c.can_select==='0'?chip('目录标记不可选，请核对资格',4):''}
+    ${c.can_select==='0'?chip('当前不可选。开选前可在指挥室确认定时，届时复核资格。',4):''}
     ${c.test_class_id?chip('实验班 '+e(c.test_class_id),1):''}
     ${c.has_test&&!c.test_class_id?'<small>未确定实验班，请在教务官网核对并完成实验班选择。本工具不会自动代选。</small>':''}
     ${c.also_listed?.length?'<small>同一班也出现在 '+e(c.also_listed.join('、'))+'，按方案内入口处理。</small>':''}
@@ -612,7 +636,7 @@ function editPeriods(values) {
   show('节次时间 · 北京时间',`<div class="stack">${values.map((v,i)=>{
     const [a,b]=v.split('-')
     return `<label>第 ${i+1} 节<div class="grow"></div><input type="time" value="${a}"> 至 <input type="time" value="${b}"></label>`
-  }).join('')}<div class="flow">${btn('defaults','恢复预设','','tone1')}${btn('savePeriods','应用到课表与日历','','primary')}</div></div>`)
+  }).join('')}<div class="flow">${btn('defaults','珠海预设','zhuhai','tone1')}${btn('defaults','番禺预设','panyu','tone1')}${btn('savePeriods','应用到课表与日历','','primary')}</div></div>`)
 }
 function openSmart() {
   if(!options)options={required:primary().map(c=>c.key),weights:[90,65,80,50,75],backups:true,locks:0,...s.preferences}
@@ -794,6 +818,11 @@ document.addEventListener('click',async ev=>{
   document.querySelectorAll('details[open]').forEach(x=>x.open=false)
   try {
     switch(act){
+      case 'manual':{
+        if(run.active)return notify('请先停止当前任务，再编辑手动课表')
+        const signed=!intro&&auth.connected&&!data?.demo&&data?.scope_id
+        return await openManual({api,scope:signed||'guest',plan:signed?list():[],campus:signed?bellCampus():null})
+      }
       case 'tour':case 'tourNext':case 'tourPrev':case 'advanceTour':{
         tourPage=act==='tour'?0:tourPage+(act==='tourPrev'?-1:1)
         show('排课图解 · 虚构示例，仅供练习',tourBody(tourPage),true)
@@ -967,11 +996,12 @@ document.addEventListener('click',async ev=>{
       case 'addWatch':return show('添加蹲守课',`<div class="stack"><input type="search" id="watchSearch" placeholder="搜索课程 / 教师">
         <div id="watchList" class="stack scroll">${watchList('')}</div></div>`)
       case 'periods':return editPeriods(periods)
-      case 'defaults':return editPeriods(defaults)
+      case 'defaults':return editPeriods(campusPeriods[id])
       case 'savePeriods':{
         const values=[...dialog.querySelectorAll('label')].map(l=>[...l.querySelectorAll('input')].map(x=>x.value).join('-'))
         setPeriods(values)
         s.periods=values
+        indexCourses()
         break
       }
       case 'set':{const [key,v]=id.split(':');s[key]=+v;break}
@@ -1003,6 +1033,13 @@ document.addEventListener('change',async({target:t})=>{
   const {bind:k,weight}=t.dataset,v=t.type==='checkbox'?t.checked:t.value
   if(weight!=null){options.weights[weight]=+v;rememberPreferences();return compute()}
   if(!k)return
+  if(k==='bellCampus'&&Object.hasOwn(campusPeriods,v)){
+    if(s.periods&&!bellCampus()&&!confirm('切换将替换自定义节次时间，继续吗？'))return render()
+    setPeriods(campusPeriods[v])
+    s.periods=[...periods]
+    indexCourses()
+    return commit()
+  }
   if(k==='sort'){ui.sort=v;return updateLibraryOnly()}
   if(k in ui){ui[k]=v;return render()}
   if(k==='require'){if(v)options.required.push(v);return openSmart()}
@@ -1056,14 +1093,14 @@ function restoreCatalog(catalog,stored){
   s.scope_id=data.scope_id
   if(!(Number.isFinite(s.creditLimit)&&s.creditLimit>0))s.creditLimit=null
   s.interval=Math.max(30,Number(s.interval)||30)
-  if(s.periods) {
-    try { setPeriods(s.periods) }
-    catch { delete s.periods; setPeriods(defaults) }
-  }
+  const preset=/番禺|华文/.test(data.campus)?'panyu':'zhuhai'
+  try { setPeriods(s.periods||campusPeriods[preset]) }
+  catch { delete s.periods; setPeriods(campusPeriods[preset]) }
   indexCourses()
   return isolateStaleState()
 }
 function lockPlanner(){
+  closeManual()
   watch.on=false
   clearTimeout(watch.timer)
   if(dialog.open)dialog.close()

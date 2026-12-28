@@ -2,6 +2,7 @@
 import asyncio
 import json
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,27 @@ class Flow(AioHTTPTestCase):
 
     def headers(self):
         return {"Origin":str(self.client.make_url("/")).rstrip("/")}
+
+    async def test_stop_during_revalidation_keeps_account_lock(self):
+        self.mgr.checked=time.monotonic()-120
+        started,done=threading.Event(),threading.Event()
+        def verifying():
+            started.set()
+            done.wait(4)
+            return self.mgr.student_data
+        self.mgr.revalidate=verifying
+        async with self.client.ws_connect("/ws") as ws:
+            await ws.send_json(self.payload)
+            self.assertTrue(await asyncio.to_thread(started.wait,2))
+            try:
+                await ws.send_json({"type":"stop"})
+                await asyncio.sleep(.05)
+                res=await self.client.post("/api/auth/refresh",json={},headers=self.headers())
+                self.assertEqual(res.status,409)
+            finally:
+                done.set()
+            self.assertEqual((await ws.receive_json(timeout=2))["type"],"stopped")
+            self.sender.assert_not_awaited()
 
     async def test_two_windows_stop_and_recover(self):
         started=asyncio.Event()

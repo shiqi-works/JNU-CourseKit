@@ -33,25 +33,31 @@ export function ghostMarkup(ghost, clashes, isReplace) {
     </div>`).join('')
 }
 
-export function timetable(courses, ghost, filter, forceDays=0) {
+export function timetable(courses, ghost, filter, forceDays=0, {manual=false,times=periods}={}) {
   const base=layout(courses)
   const ghostNeeds7=ghost?.slots?.some(s=>s.day>=5)
-  const n=Math.max(forceDays||0, base.n, ghostNeeds7?7:5)
+  const n=Math.max(forceDays||0, base.n, ghostNeeds7||manual?7:5)
+  const count=Math.max(times.length,...base.events.map(s=>s.end),...(ghost?.slots||[]).map(s=>s.end))
   const labels=seq(n).map(d=>`<b>周${days[d]}</b>`).join('')
-  const grid=periods.map((time,p)=>`<div class="period" style="grid-area:${p+2}/1">${p+1}<small>${time}</small></div>`+
-    seq(n).map(d=>`<button style="grid-area:${p+2}/${d+2}" class="cell ${filter===`${d}-${p+1}`?'picked':''}" data-act="cell" data-id="${d}-${p+1}" aria-label="周${days[d]} 第${p+1}节"></button>`).join('')).join('')
-  const blocks=base.events.map(({c,day,start,end,range,room,lane,width})=>{
-    const bad=courses.some(x=>x!==c&&conflict(x,c))
-    return `<button class="lesson tone${c.tone} ${bad?'bad':''}"
-      data-act="detail" data-id="${e(c.id)}" data-key="${e(c.key)}" title="${e([c.name,c.teacher,c.time_place,c.examText].join('\n'))}"
+  const action=manual?'data-edit="add"':'data-act="cell"'
+  const grid=seq(count).map(p=>`<div class="period" style="grid-area:${p+2}/1">${p+1}<small>${e(times[p]||'核对校区')}</small></div>`+
+    seq(n).map(d=>`<button style="grid-area:${p+2}/${d+2}" class="cell ${filter===`${d}-${p+1}`?'picked':''}" ${action} data-id="${d}-${p+1}" aria-label="${manual?'新增课程 · ':''}周${days[d]} 第${p+1}节"></button>`).join('')).join('')
+  const blocks=base.events.map(({c,day,start,end,range,room,lane,width,from,to})=>{
+    const bad=manual?c.clash:courses.some(x=>x!==c&&conflict(x,c))
+    const clock=from&&to?`${from}-${to}`:times[end-1]?`${times[start-1].slice(0,5)}-${times[end-1].slice(-5)}`:'核对校区'
+    const title=manual?[c.name,c.teacher,room,'周'+days[day],clock,range,bad?'时间冲突':''].filter(Boolean)
+      :[c.name,c.teacher,c.time_place,c.examText]
+    const detail=manual?`<small>${e(room||'教室待定')}</small><small>${e(clock)}</small>`:
+      `<small>${e(c.teacher)} · ${e(room.replace('番禺教学大楼',''))}</small>`
+    return `<button class="lesson tone${c.tone} ${bad?'bad':''}${manual&&start===end?' onePeriod':''}"
+      ${manual?'data-edit="edit"':'data-act="detail"'} data-id="${e(c.id)}" data-key="${e(c.key)}" title="${e(title.join('\n'))}"
       style="grid-column:${day+2};grid-row:${start+1}/${end+2};width:calc(${100/width}% - 5px);margin-left:calc(${lane*100/width}% + 2px)">
-      <strong>${e(c.name)}</strong>
-      <small>${e(c.teacher)} · ${e(room.replace('番禺教学大楼',''))}</small><small>${range}</small></button>`
+      <strong>${e(c.name)}</strong>${detail}<small>${e(range)}</small></button>`
   }).join('')
   const clashes=ghost?courses.filter(c=>c.key!==ghost.key&&conflict(c,ghost)):[]
   const isReplace=ghost?courses.some(c=>c.key===ghost.key&&c.id!==ghost.id):false
   const overlay=`<div class="previewLayer" style="--days:${n}" aria-hidden="true">${ghost?ghostMarkup(ghost,clashes,isReplace):''}</div>`
-  return `<div class="schedule" data-days="${n}" style="--days:${n}"><b>节次</b>${labels}${grid}${blocks}${overlay}</div>`
+  return `<div class="schedule" data-days="${n}" data-periods="${count}" style="--days:${n};--periods:${count}"><b>节次</b>${labels}${grid}${blocks}${manual?'':overlay}</div>`
 }
 
 export function miniature(list) {
